@@ -1,5 +1,5 @@
 name: "Thread RF Presence Engine"
-version: "0.2.2"
+version: "0.2.3"
 slug: "thread_rf_presence"
 description: "Passive IEEE 802.15.4 RSSI presence engine using Thread bulbs and XIAO ESP32-C6 (wireless UDP or USB)"
 arch:

@@ -31,11 +31,13 @@ class _RayBuffer:
     recent_medians: deque[float] = field(default_factory=lambda: deque(maxlen=30))
     last_rssi: int | None = None
     baseline_ema: float | None = None
+    baseline_std_ema: float = 0.6
     baseline_seed_samples: list[float] = field(default_factory=list)
+    baseline_seed_stds: list[float] = field(default_factory=list)
 
 
 class SlidingWindowFeatureExtractor:
-    """Computes per-ray 1s median RSSI, 3s variance/std, packet rate, and adaptive baseline."""
+    """Computes per-ray 1s median RSSI, 3s variance/std, 5s smoothed shadow delta, and baseline."""
 
     def __init__(
         self,
@@ -99,16 +101,21 @@ class SlidingWindowFeatureExtractor:
         buf.samples.append((frame.host_ts, frame.rssi))
         buf.last_rssi = frame.rssi
 
-        cutoff = (
-            frame.host_ts - max(self.config.window_variance_s, self.config.window_median_s) - 1.0
+        max_win = max(
+            self.config.window_variance_s,
+            self.config.window_median_s,
+            self.config.window_shadow_s,
         )
+        cutoff = frame.host_ts - max_win - 1.0
         while buf.samples and buf.samples[0][0] < cutoff:
             buf.samples.popleft()
 
     def reset_baselines(self) -> None:
         for buf in self._buffers.values():
             buf.baseline_ema = None
+            buf.baseline_std_ema = 0.6
             buf.baseline_seed_samples.clear()
+            buf.baseline_seed_stds.clear()
 
     def snapshot(self, now: float, *, room_quiet: bool) -> list[RayFeatures]:
         """Compute current sliding-window features across all configured bulbs.
@@ -119,8 +126,9 @@ class SlidingWindowFeatureExtractor:
         """
         win_med = self.config.window_median_s
         win_var = self.config.window_variance_s
-        max_win = max(win_med, win_var)
-        quiet_std_cap = self.config.motion_std_threshold_db * 0.75
+        win_shadow = self.config.window_shadow_s
+        max_win = max(win_med, win_var, win_shadow)
+        quiet_std_cap = self.config.motion_std_threshold_db * 0.9
         alpha = self.config.baseline_ema_alpha
 
         results: list[RayFeatures] = []
@@ -132,8 +140,19 @@ class SlidingWindowFeatureExtractor:
 
             s1 = [rssi for ts, rssi in buf.samples if ts >= now - win_med]
             s3 = [rssi for ts, rssi in buf.samples if ts >= now - win_var]
+            s5 = [rssi for ts, rssi in buf.samples if ts >= now - win_shadow]
 
             median_1s = float(statistics.median(s1)) if s1 else None
+            # 5s trimmed/mean RSSI resolves sub-dB static sitting shadows cleanly without
+            # integer-dB quantization jitter
+            if len(s5) >= 3:
+                s5_sorted = sorted(s5)
+                shadow_rssi = float(statistics.mean(s5_sorted[1:-1]))
+            elif s5:
+                shadow_rssi = float(statistics.mean(s5))
+            else:
+                shadow_rssi = median_1s
+
             if len(s3) >= 2:
                 var_3s = float(statistics.pvariance(s3))
                 std_3s = math.sqrt(var_3s)
@@ -143,24 +162,32 @@ class SlidingWindowFeatureExtractor:
 
             pkt_rate = len(s3) / win_var if win_var > 0 else 0.0
 
-            # Seed baseline from initial calm samples, then update ONLY when room is quiet 60s+
+            # Seed baseline from initial calm samples (sub-dB mean), then update ONLY when
+            # the room is confirmed quiet for 60s+
             baseline_frozen = True
-            if median_1s is not None:
+            if median_1s is not None and shadow_rssi is not None:
                 buf.recent_medians.append(median_1s)
                 ray_calm = std_3s <= quiet_std_cap
                 if buf.baseline_ema is None:
                     if ray_calm:
-                        buf.baseline_seed_samples.append(median_1s)
+                        buf.baseline_seed_samples.append(shadow_rssi)
+                        buf.baseline_seed_stds.append(std_3s)
                         if len(buf.baseline_seed_samples) >= 3:
-                            buf.baseline_ema = float(statistics.median(buf.baseline_seed_samples))
+                            buf.baseline_ema = float(statistics.mean(buf.baseline_seed_samples))
+                            buf.baseline_std_ema = max(
+                                0.35, float(statistics.mean(buf.baseline_seed_stds))
+                            )
                             baseline_frozen = False
                 elif room_quiet and ray_calm:
-                    buf.baseline_ema = (1.0 - alpha) * buf.baseline_ema + alpha * median_1s
+                    buf.baseline_ema = (1.0 - alpha) * buf.baseline_ema + alpha * shadow_rssi
+                    buf.baseline_std_ema = max(
+                        0.35, (1.0 - alpha) * buf.baseline_std_ema + alpha * std_3s
+                    )
                     baseline_frozen = False
 
             delta = (
-                median_1s - buf.baseline_ema
-                if (median_1s is not None and buf.baseline_ema is not None)
+                round(shadow_rssi - buf.baseline_ema, 3)
+                if (shadow_rssi is not None and buf.baseline_ema is not None)
                 else None
             )
 
@@ -178,6 +205,7 @@ class SlidingWindowFeatureExtractor:
                     var_rssi_3s=var_3s,
                     packet_rate_hz=pkt_rate,
                     baseline_ema=buf.baseline_ema,
+                    baseline_std_ema=round(buf.baseline_std_ema, 3),
                     baseline_delta=delta,
                     baseline_frozen=baseline_frozen,
                     sample_count_1s=len(s1),

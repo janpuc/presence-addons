@@ -117,16 +117,20 @@ class DetectorConfig:
     zone: str = "living_room"
     window_median_s: float = 1.0
     window_variance_s: float = 3.0
+    window_shadow_s: float = 5.0
     baseline_quiet_s: float = 60.0
     baseline_ema_alpha: float = 0.02
     motion_std_threshold_db: float = 1.8
     shadow_delta_threshold_db: float = 2.5
+    stay_motion_std_threshold_db: float = 1.15
+    stay_shadow_delta_threshold_db: float = 1.6
+    stay_l2_delta_threshold_db: float = 2.2
     standing_weight: float = 1.6
     ceiling_weight: float = 1.0
     min_active_bulbs: int = 2
     enter_score_threshold: float = 2.2
-    exit_score_threshold: float = 1.2
-    occupied_hold_s: float = 15.0
+    exit_score_threshold: float = 0.9
+    occupied_hold_s: float = 45.0
 
 
 @dataclass(slots=True)
@@ -164,6 +168,7 @@ class RayFeatures:
     var_rssi_3s: float
     packet_rate_hz: float
     baseline_ema: float | None
+    baseline_std_ema: float
     baseline_delta: float | None
     baseline_frozen: bool
     sample_count_1s: int
