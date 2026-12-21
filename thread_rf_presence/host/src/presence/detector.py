@@ -59,33 +59,43 @@ class LivingRoomRuleDetector:
                 bulb_scores[f.bulb_name] = 0.0
                 continue
 
-            # Adapt per-ray threshold to its learned calm noise floor so a weaker -83 dBm
-            # ceiling ray never causes spurious triggers while calm rays stay sensitive.
+            # Adapt per-ray threshold to its learned calm noise floor so a weaker -84 dBm
+            # ceiling ray never causes spurious triggers while strong rays stay sensitive.
+            is_reliable_ray = (
+                f.baseline_ema is not None and f.baseline_ema >= cfg.reliable_rssi_floor_dbm
+            )
             ray_motion_thresh = max(cfg.motion_std_threshold_db, f.baseline_std_ema * 2.4)
             ray_shadow_thresh = max(cfg.shadow_delta_threshold_db, f.baseline_std_ema * 2.8)
+            if not is_reliable_ray:
+                # Weak rays (< -78.5 dBm) suffer higher ambient fading: require larger shifts
+                ray_motion_thresh = max(ray_motion_thresh, 2.5)
+                ray_shadow_thresh = max(ray_shadow_thresh, 3.8)
 
             motion_ratio = f.std_rssi_3s / ray_motion_thresh if ray_motion_thresh > 0 else 0.0
             abs_delta = abs(f.baseline_delta) if f.baseline_delta is not None else 0.0
             shadow_ratio = abs_delta / ray_shadow_thresh if ray_shadow_thresh > 0 else 0.0
 
-            # Track static-sitting evidence for STAY mode
-            delta_sq_sum += abs_delta * abs_delta
-            stay_shadow_thresh = max(
-                cfg.stay_shadow_delta_threshold_db,
-                f.baseline_std_ema * 2.2,
-            )
-            stay_motion_thresh = max(
-                cfg.stay_motion_std_threshold_db,
-                f.baseline_std_ema * 1.9,
-            )
-            if f.role == "standing" and f.baseline_std_ema <= 0.55:
-                # Standing lamp has a very tight calm noise floor (~0.38 dB), so a sustained
-                # >= 1.15 dB shift over 5s is a clean >2.5-sigma static shadow.
-                stay_shadow_thresh = min(stay_shadow_thresh, 1.15)
+            # Track static-sitting evidence for STAY mode ONLY on reliable rays (>= -78.5 dBm)
+            # so a noisy -84 dBm ray can never hold OCCUPIED indefinitely after exit.
+            if is_reliable_ray:
+                delta_sq_sum += abs_delta * abs_delta
+                stay_shadow_thresh = max(
+                    cfg.stay_shadow_delta_threshold_db,
+                    f.baseline_std_ema * 2.2,
+                )
+                stay_motion_thresh = max(
+                    cfg.stay_motion_std_threshold_db,
+                    f.baseline_std_ema * 1.9,
+                )
+                if f.role == "standing" and f.baseline_std_ema <= 0.55:
+                    stay_shadow_thresh = min(stay_shadow_thresh, 1.15)
 
-            if abs_delta >= stay_shadow_thresh:
-                stay_shadow_hits += 1
-            if f.std_rssi_3s >= stay_motion_thresh:
+                if abs_delta >= stay_shadow_thresh:
+                    stay_shadow_hits += 1
+                if f.std_rssi_3s >= stay_motion_thresh:
+                    stay_micro_motion_hits += 1
+            elif f.std_rssi_3s >= 2.6:
+                # Weak ray can still contribute to STAY only on unmistakable motion spikes
                 stay_micro_motion_hits += 1
 
             weight = cfg.standing_weight if f.role == "standing" else cfg.ceiling_weight

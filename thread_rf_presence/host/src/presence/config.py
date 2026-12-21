@@ -133,13 +133,14 @@ def load_config(path: str | Path) -> AppConfig:
         stay_shadow_delta_threshold_db=float(
             detector_raw.get("stay_shadow_delta_threshold_db", 1.6)
         ),
-        stay_l2_delta_threshold_db=float(detector_raw.get("stay_l2_delta_threshold_db", 2.2)),
+        stay_l2_delta_threshold_db=float(detector_raw.get("stay_l2_delta_threshold_db", 1.6)),
+        reliable_rssi_floor_dbm=float(detector_raw.get("reliable_rssi_floor_dbm", -78.5)),
         standing_weight=float(detector_raw.get("standing_weight", 1.6)),
         ceiling_weight=float(detector_raw.get("ceiling_weight", 1.0)),
         min_active_bulbs=int(detector_raw.get("min_active_bulbs", 2)),
         enter_score_threshold=float(detector_raw.get("enter_score_threshold", 2.2)),
         exit_score_threshold=float(detector_raw.get("exit_score_threshold", 0.9)),
-        occupied_hold_s=float(detector_raw.get("occupied_hold_s", 45.0)),
+        occupied_hold_s=float(detector_raw.get("occupied_hold_s", 30.0)),
     )
 
     recording = RecordingConfig(
@@ -210,6 +211,7 @@ def save_config(cfg: AppConfig, path: str | Path) -> None:
             "stay_motion_std_threshold_db": cfg.detector.stay_motion_std_threshold_db,
             "stay_shadow_delta_threshold_db": cfg.detector.stay_shadow_delta_threshold_db,
             "stay_l2_delta_threshold_db": cfg.detector.stay_l2_delta_threshold_db,
+            "reliable_rssi_floor_dbm": cfg.detector.reliable_rssi_floor_dbm,
             "standing_weight": cfg.detector.standing_weight,
             "ceiling_weight": cfg.detector.ceiling_weight,
             "min_active_bulbs": cfg.detector.min_active_bulbs,

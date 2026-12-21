@@ -124,13 +124,14 @@ class DetectorConfig:
     shadow_delta_threshold_db: float = 2.5
     stay_motion_std_threshold_db: float = 1.15
     stay_shadow_delta_threshold_db: float = 1.6
-    stay_l2_delta_threshold_db: float = 2.2
+    stay_l2_delta_threshold_db: float = 1.6
+    reliable_rssi_floor_dbm: float = -78.5
     standing_weight: float = 1.6
     ceiling_weight: float = 1.0
     min_active_bulbs: int = 2
     enter_score_threshold: float = 2.2
     exit_score_threshold: float = 0.9
-    occupied_hold_s: float = 45.0
+    occupied_hold_s: float = 30.0
 
 
 @dataclass(slots=True)

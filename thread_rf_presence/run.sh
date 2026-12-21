@@ -59,11 +59,13 @@ if opt_path.exists():
         cfg.bulbs = new_bulbs
 
 cfg.recording.output_dir = "/share/presence_recordings"
-# Upgrade legacy v0.2.1 default hold-off (15s -> 45s) cleanly when present
-if cfg.detector.occupied_hold_s == 15.0:
-    cfg.detector.occupied_hold_s = 45.0
+# Keep detector hold/stay defaults synced cleanly across minor upgrades
+if cfg.detector.occupied_hold_s in (15.0, 45.0):
+    cfg.detector.occupied_hold_s = 30.0
 if cfg.detector.exit_score_threshold == 1.2:
     cfg.detector.exit_score_threshold = 0.9
+if cfg.detector.stay_l2_delta_threshold_db == 2.2:
+    cfg.detector.stay_l2_delta_threshold_db = 1.6
 save_config(cfg, cfg_path)
 print(
     f"[presence] Mode={cfg.sniffer.mode} udp_port={cfg.sniffer.udp_port} "
