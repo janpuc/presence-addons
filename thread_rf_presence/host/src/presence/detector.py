@@ -61,7 +61,8 @@ class LivingRoomRuleDetector:
 
         for f in features:
             score_key = f.ray_key if multi_sniffer else f.bulb_name
-            if f.median_rssi_1s is None:
+            # Ignore sparse rays from intermittent sniffers (e.g. 1-5% Wi-Fi delivery)
+            if f.median_rssi_1s is None or f.packet_rate_hz < 0.45 or f.sample_count_3s < 2:
                 bulb_scores[score_key] = 0.0
                 continue
 
@@ -71,8 +72,8 @@ class LivingRoomRuleDetector:
             ray_motion_thresh = max(cfg.motion_std_threshold_db, f.baseline_std_ema * 2.4)
             ray_shadow_thresh = max(cfg.shadow_delta_threshold_db, f.baseline_std_ema * 2.8)
             if not is_reliable_ray:
-                ray_motion_thresh = max(ray_motion_thresh, 2.5)
-                ray_shadow_thresh = max(ray_shadow_thresh, 3.8)
+                ray_motion_thresh = max(ray_motion_thresh, 2.8)
+                ray_shadow_thresh = max(ray_shadow_thresh, 4.5)
 
             motion_ratio = f.std_rssi_3s / ray_motion_thresh if ray_motion_thresh > 0 else 0.0
             abs_delta = abs(f.baseline_delta) if f.baseline_delta is not None else 0.0
@@ -95,11 +96,9 @@ class LivingRoomRuleDetector:
                     stay_shadow_hits += 1
                 if f.std_rssi_3s >= stay_motion_thresh:
                     stay_micro_motion_hits += 1
-            elif f.std_rssi_3s >= 2.6:
-                stay_micro_motion_hits += 1
 
             weight = cfg.standing_weight if f.role == "standing" else cfg.ceiling_weight
-            ray_triggered = motion_ratio >= 1.0 or shadow_ratio >= 1.0
+            ray_triggered = is_reliable_ray and (motion_ratio >= 1.0 or shadow_ratio >= 1.0)
 
             if ray_triggered:
                 active_bulbs.append(score_key)
@@ -111,8 +110,12 @@ class LivingRoomRuleDetector:
                 else:
                     ceiling_active_bulbs.add(f.bulb_name)
                 contrib = weight * max(motion_ratio, shadow_ratio)
-            elif max(motion_ratio, shadow_ratio) >= 0.65:
+            elif is_reliable_ray and max(motion_ratio, shadow_ratio) >= 0.65:
                 contrib = 0.3 * weight * max(motion_ratio, shadow_ratio)
+            elif not is_reliable_ray and max(motion_ratio, shadow_ratio) >= 1.0:
+                # Weak deep-fade rays (< -78.5 dBm) can only add a bounded hint; they can never
+                # solo-trigger ENTER, solo-hold STAY, or starve baseline quiet timers.
+                contrib = min(0.3, 0.2 * max(motion_ratio, shadow_ratio))
             else:
                 contrib = 0.0
 
@@ -260,9 +263,16 @@ class MultiZoneDetector:
             elif bulb_zone == zone and f.last_rssi is not None:
                 neighbor_rays.append(f)
 
-        has_live_local = any(r.last_rssi is not None for r in local_rays)
-        if has_live_local:
+        # Zones with a deployed local sniffer (living_room, kitchen, bedroom) must ONLY use
+        # their local sniffer so rays passing through neighboring rooms (e.g. Living Room ->
+        # Bedroom crossing the Office) never leak occupancy into an empty room.
+        has_local_sniffer = zone in self._sniffer_zones.values()
+        if has_local_sniffer:
             return local_rays
+
+        live_neighbors = [r for r in neighbor_rays if r.packet_rate_hz >= 0.45]
+        if live_neighbors:
+            return live_neighbors
         if neighbor_rays:
             return neighbor_rays
         return local_rays

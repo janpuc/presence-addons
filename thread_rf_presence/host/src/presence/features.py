@@ -87,16 +87,31 @@ class SlidingWindowFeatureExtractor:
         self.rebuild_index()
 
     def rebuild_index(self) -> None:
+        prev_rloc_by_bulb = {bname: rloc for rloc, bname in self._rloc_to_bulb.items()}
         self._rloc_to_bulb.clear()
         self._ext_to_bulb.clear()
+        changed_bulbs: set[str] = set()
         for b in self.bulbs:
-            if b.rloc16:
-                norm = normalize_hex_addr(b.rloc16)
-                if norm:
-                    self._rloc_to_bulb[norm] = b.name
+            norm = normalize_hex_addr(b.rloc16) if b.rloc16 else None
+            if prev_rloc_by_bulb.get(b.name) != norm and prev_rloc_by_bulb.get(b.name) is not None:
+                changed_bulbs.add(b.name)
+            if norm:
+                self._rloc_to_bulb[norm] = b.name
             ext = _normalize_ext_mac(b.ext_mac)
             if ext:
                 self._ext_to_bulb[ext] = b.name
+
+        # Clear stale samples/baselines for any bulb whose RLOC16 mapping changed
+        if changed_bulbs:
+            for (_sid, bname), buf in self._buffers.items():
+                if bname in changed_bulbs:
+                    buf.samples.clear()
+                    buf.recent_medians.clear()
+                    buf.last_rssi = None
+                    buf.baseline_ema = None
+                    buf.baseline_std_ema = 0.6
+                    buf.baseline_seed_samples.clear()
+                    buf.baseline_seed_stds.clear()
 
     def resolve_bulb_name(self, frame: RawFrame) -> str | None:
         src = normalize_hex_addr(frame.src)
