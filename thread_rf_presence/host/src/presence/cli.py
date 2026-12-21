@@ -473,6 +473,7 @@ async def _run_engine(
             on_toggle_record=toggle_record,
             on_reset_baseline=reset_baseline,
             on_discover=trigger_discover,
+            recordings_dir=cfg.recording.output_dir,
         )
         uv_config = uvicorn.Config(hub.app, host=host, port=port, log_level="warning")
         server = uvicorn.Server(uv_config)

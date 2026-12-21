@@ -6,12 +6,14 @@ import asyncio
 import json
 from collections.abc import Callable
 from dataclasses import asdict
+from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, PlainTextResponse
 
 from .models import VALID_LABELS, GroundTruthLabel, PresenceState, RayFeatures
+from .recorder import analyze_session
 
 INDEX_HTML = """<!DOCTYPE html>
 <html lang="en">
@@ -196,11 +198,13 @@ class WebDashboardHub:
         on_toggle_record: Callable[[], None],
         on_reset_baseline: Callable[[], None],
         on_discover: Callable[[], None] | None = None,
+        recordings_dir: str | Path = "recordings",
     ) -> None:
         self.on_label = on_label
         self.on_toggle_record = on_toggle_record
         self.on_reset_baseline = on_reset_baseline
         self.on_discover = on_discover
+        self.recordings_dir = Path(recordings_dir)
         self._clients: set[WebSocket] = set()
         self._latest_payload: str | None = None
         self.app = self._build_app()
@@ -215,6 +219,34 @@ class WebDashboardHub:
         @app.get("/health")
         async def health() -> dict[str, Any]:
             return {"status": "ok", "clients": len(self._clients)}
+
+        @app.get("/api/recordings")
+        async def list_recordings() -> dict[str, Any]:
+            if not self.recordings_dir.exists():
+                return {"recordings_dir": str(self.recordings_dir), "sessions": []}
+            sessions = sorted(
+                (p.name for p in self.recordings_dir.iterdir() if p.is_dir()),
+                reverse=True,
+            )
+            return {"recordings_dir": str(self.recordings_dir), "sessions": sessions}
+
+        @app.get("/api/recordings/{session_id}/analyze")
+        async def analyze_recording(session_id: str) -> dict[str, Any]:
+            if "/" in session_id or "\\" in session_id or ".." in session_id:
+                raise HTTPException(status_code=400, detail="Invalid session_id")
+            target = self.recordings_dir / session_id
+            if not (target / "features_1s.csv").exists():
+                raise HTTPException(status_code=404, detail="Session not found")
+            return analyze_session(target)
+
+        @app.get("/api/recordings/{session_id}/features", response_class=PlainTextResponse)
+        async def get_recording_features(session_id: str) -> str:
+            if "/" in session_id or "\\" in session_id or ".." in session_id:
+                raise HTTPException(status_code=400, detail="Invalid session_id")
+            target = self.recordings_dir / session_id / "features_1s.csv"
+            if not target.exists():
+                raise HTTPException(status_code=404, detail="features_1s.csv not found")
+            return target.read_text(encoding="utf-8")
 
         @app.websocket("/ws")
         async def ws_endpoint(ws: WebSocket) -> None:
