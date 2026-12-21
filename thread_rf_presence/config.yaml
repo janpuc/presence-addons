@@ -1,5 +1,5 @@
 name: "Thread RF Presence Engine"
-version: "0.3.0"
+version: "0.3.1"
 slug: "thread_rf_presence"
 description: "Multi-sniffer passive IEEE 802.15.4 RSSI presence engine using Thread bulbs and XIAO ESP32-C6 nodes"
 arch:
@@ -33,6 +33,7 @@ options:
   antenna: "internal"
   ping_interval_ms: 50
   omr_prefix: ""
+  auto_record: true
   simulate: false
   sniffers:
     - id: "living_room"
@@ -52,6 +53,7 @@ schema:
   antenna: list(internal|external)
   ping_interval_ms: int(25,1000)
   omr_prefix: str?
+  auto_record: bool?
   simulate: bool
   sniffers:
     - id: str

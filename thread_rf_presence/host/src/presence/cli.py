@@ -388,7 +388,7 @@ async def _run_engine(
     recorder = SessionRecorder(cfg.recording.output_dir, cfg)
 
     current_label: GroundTruthLabel = initial_label
-    if auto_record:
+    if auto_record or cfg.recording.auto_record:
         recorder.start(label=current_label)
 
     stop_event = asyncio.Event()
@@ -454,7 +454,12 @@ async def _run_engine(
             await pinger.stop()
             adapter = _QueueSnifferAdapter(cfg.sniffer.id, discovery_queue)
             discoverer = RLOC16Discoverer(adapter, pinger)
-            results = await discoverer.discover_all(targets, on_progress=_on_progress)
+            exclude = {b.rloc16 for b in cfg.bulbs if b.rloc16} if only_unmapped else None
+            results = await discoverer.discover_all(
+                targets,
+                exclude_rlocs=exclude,
+                on_progress=_on_progress,
+            )
             by_name = {b.name: b for b in cfg.bulbs}
             mapped = 0
             for r in results:
@@ -503,6 +508,16 @@ async def _run_engine(
             on_toggle_record=toggle_record,
             on_reset_baseline=reset_baseline,
             on_discover=trigger_discover,
+            get_bulb_rlocs=lambda: [
+                {
+                    "name": b.name,
+                    "friendly_name": b.friendly_name,
+                    "zone": b.zone,
+                    "rloc16": b.rloc16,
+                    "ipv6": b.ipv6,
+                }
+                for b in cfg.bulbs
+            ],
             recordings_dir=cfg.recording.output_dir,
         )
         uv_config = uvicorn.Config(hub.app, host=host, port=port, log_level="warning")
@@ -513,6 +528,7 @@ async def _run_engine(
         try:
             while not stop_event.is_set():
                 now = time.time()
+                recorder.maybe_rotate(now)
                 latest_features = extractor.snapshot(
                     now, room_quiet=multi_detector.room_quiet_map()
                 )
@@ -546,6 +562,7 @@ async def _run_engine(
                     features=latest_features,
                     label=current_label,
                     recording=recorder.active,
+                    recording_started_at=recorder.started_at,
                     recording_path=str(recorder.session_dir) if recorder.session_dir else None,
                     total_frames=extractor.total_frames,
                     unknown_rlocs=extractor.unknown_rlocs,

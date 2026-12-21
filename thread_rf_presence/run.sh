@@ -81,6 +81,9 @@ if opt_path.exists():
         cfg.bulbs = new_bulbs
 
 cfg.recording.output_dir = "/share/presence_recordings"
+cfg.recording.auto_record = bool(opts.get("auto_record", True)) if opt_path.exists() else True
+cfg.recording.rotate_hours = 6.0
+cfg.recording.max_sessions = 24
 if cfg.detector.occupied_hold_s in (15.0, 45.0):
     cfg.detector.occupied_hold_s = 30.0
 if cfg.detector.exit_score_threshold == 1.2:

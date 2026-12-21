@@ -1,4 +1,4 @@
-"""Lightweight FastAPI + WebSocket multi-zone diagnostic UI with scroll-stable mobile cards."""
+"""Lightweight FastAPI + WebSocket multi-zone diagnostic UI."""
 
 from __future__ import annotations
 
@@ -27,492 +27,454 @@ INDEX_HTML = """<!DOCTYPE html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>RF Presence</title>
+  <title>Presence</title>
   <style>
     :root {
-      --bg: #0b1017;
-      --surface: #131b26;
-      --surface-2: #192433;
-      --border: #253347;
-      --text: #eef3f9;
-      --muted: #8a9bb3;
-      --accent: #4da3ff;
-      --standing: #f0b429;
-      --ok: #2ecc71;
-      --ok-bg: rgba(46, 204, 113, 0.16);
-      --idle: #60a5fa;
-      --idle-bg: rgba(96, 165, 250, 0.14);
-      --danger: #ff5c5c;
-      --danger-bg: rgba(255, 92, 92, 0.16);
-      --radius: 14px;
+      --bg: #ffffff;
+      --bg-subtle: #f4f4f5;
+      --line: #e4e4e7;
+      --text: #18181b;
+      --muted: #71717a;
+      --accent: #16a34a;
+      --warn: #b45309;
+      --danger: #dc2626;
+      --spark: #27272a;
+      --spark-cross: #0f766e;
+      --spark-base: rgba(113, 113, 122, 0.45);
     }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111113;
+        --bg-subtle: #1c1c1f;
+        --line: #27272a;
+        --text: #f4f4f5;
+        --muted: #a1a1aa;
+        --accent: #22c55e;
+        --warn: #f59e0b;
+        --danger: #ef4444;
+        --spark: #d4d4d8;
+        --spark-cross: #2dd4bf;
+        --spark-base: rgba(161, 161, 170, 0.4);
+      }
+    }
+
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     html, body {
       margin: 0;
       padding: 0;
       background: var(--bg);
       color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      font-size: 15px;
+      line-height: 1.4;
       -webkit-font-smoothing: antialiased;
     }
-    .wrap {
-      max-width: 980px;
-      margin: 0 auto;
-      padding: 0 14px 36px;
-    }
-    /* Sticky live status bar */
-    .hero {
+
+    /* Solid sticky room tabs */
+    .topbar {
       position: sticky;
       top: 0;
       z-index: 20;
-      background: rgba(11, 16, 23, 0.92);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      border-bottom: 1px solid var(--border);
-      padding: 12px 14px;
-      margin: 0 -14px 12px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--line);
     }
-    .hero-inner {
-      max-width: 952px;
+    .topbar-inner {
+      max-width: 780px;
       margin: 0 auto;
-    }
-    .hero-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
+      padding: 0 16px;
+      gap: 12px;
     }
-    .title-group h1 {
-      margin: 0;
-      font-size: 17px;
-      font-weight: 700;
-      letter-spacing: -0.01em;
+    .tabs {
+      display: flex;
+      gap: 4px;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
     }
-    .conn-dot {
-      display: inline-block;
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--muted);
-      margin-right: 6px;
-      vertical-align: middle;
-    }
-    .conn-dot.live { background: var(--ok); box-shadow: 0 0 8px rgba(46, 204, 113, 0.7); }
-    .conn-dot.err { background: var(--danger); }
-    .subline {
-      margin-top: 3px;
-      font-size: 12px;
+    .tabs::-webkit-scrollbar { display: none; }
+    .tab {
+      appearance: none;
+      background: transparent;
+      border: 0;
+      border-bottom: 2px solid transparent;
       color: var(--muted);
-    }
-    .status-pill {
-      padding: 7px 13px;
-      border-radius: 999px;
-      font-size: 12px;
-      font-weight: 700;
-      letter-spacing: 0.04em;
+      padding: 13px 10px 11px;
+      font: inherit;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
       white-space: nowrap;
-      border: 1px solid transparent;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
     }
-    .status-pill.empty {
-      background: var(--idle-bg);
-      color: #93c5fd;
-      border-color: rgba(96, 165, 250, 0.35);
+    .tab.selected {
+      color: var(--text);
+      font-weight: 600;
+      border-bottom-color: var(--text);
     }
-    .status-pill.occupied {
-      background: var(--ok-bg);
-      color: #6ee7b7;
-      border-color: rgba(46, 204, 113, 0.4);
+    .tab-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+      display: none;
     }
-    .score-bar-row {
+    .tab.occ .tab-dot { display: inline-block; }
+
+    .conn-warn {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--danger);
+      white-space: nowrap;
+      display: none;
+    }
+    .conn-warn.show { display: inline; }
+
+    .wrap {
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 20px 16px 48px;
+    }
+
+    /* Primary room summary */
+    .room-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+    }
+    .room-head h1 {
+      margin: 0;
+      font-size: 24px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+    .room-state {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .room-state.occ { color: var(--accent); }
+
+    .score-line {
       display: flex;
       align-items: center;
-      gap: 10px;
-      margin-top: 10px;
+      gap: 12px;
+      margin-bottom: 6px;
     }
     .score-track {
       flex: 1;
-      height: 6px;
-      border-radius: 999px;
-      background: var(--surface-2);
+      height: 3px;
+      background: var(--line);
+      border-radius: 2px;
       overflow: hidden;
     }
     .score-fill {
       height: 100%;
       width: 0%;
-      border-radius: 999px;
-      background: linear-gradient(90deg, var(--accent), var(--ok));
-      transition: width 0.25s ease;
+      background: var(--text);
+      transition: width 0.2s ease;
     }
-    .score-num {
+    .score-fill.occ { background: var(--accent); }
+    .score-meta {
       font-variant-numeric: tabular-nums;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--text);
-      min-width: 74px;
-      text-align: right;
+      font-size: 13px;
+      color: var(--muted);
+      white-space: nowrap;
     }
-    .toast {
-      margin-top: 8px;
-      font-size: 12px;
-      color: var(--standing);
+
+    .notice {
+      font-size: 13px;
+      color: var(--warn);
+      margin: 8px 0 0;
       display: none;
     }
-    .toast.show { display: block; }
+    .notice.show { display: block; }
 
-    /* Zone switcher strip */
-    .zone-strip {
-      display: flex;
-      gap: 8px;
-      overflow-x: auto;
-      padding: 2px 0 10px;
-      -webkit-overflow-scrolling: touch;
-      scrollbar-width: none;
+    /* Recording and ground-truth label controls */
+    .tag-bar {
+      margin-top: 18px;
+      padding: 14px 0;
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
     }
-    .zone-strip::-webkit-scrollbar { display: none; }
-    .zone-chip {
-      display: inline-flex;
+    .tag-head {
+      display: flex;
       align-items: center;
-      gap: 7px;
-      flex: 0 0 auto;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      color: var(--text);
-      border-radius: 999px;
-      padding: 8px 13px;
-      min-height: 38px;
+      justify-content: space-between;
+      margin-bottom: 10px;
+      gap: 12px;
+    }
+    .tag-title {
       font-size: 13px;
       font-weight: 600;
-      cursor: pointer;
-      white-space: nowrap;
-    }
-    .zone-chip.selected {
-      background: rgba(77, 163, 255, 0.16);
-      border-color: var(--accent);
-      color: #dbeeff;
-    }
-    .zone-chip.occ {
-      border-color: rgba(46, 204, 113, 0.55);
-    }
-    .z-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: #475569;
-    }
-    .z-dot.occ { background: var(--ok); box-shadow: 0 0 6px rgba(46, 204, 113, 0.75); }
-    .z-score {
-      font-variant-numeric: tabular-nums;
-      font-size: 11px;
-      color: var(--muted);
-    }
-
-    /* Sniffer nodes status bar */
-    .node-strip {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 7px;
-      margin-bottom: 12px;
-    }
-    @media (min-width: 680px) {
-      .node-strip { grid-template-columns: repeat(4, 1fr); }
-    }
-    .node-pill {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 8px 10px;
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-    .node-pill.online {
-      border-color: rgba(46, 204, 113, 0.45);
-    }
-    .node-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      font-size: 12px;
-      font-weight: 600;
-    }
-    .node-name {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-    .node-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: #475569;
-      flex-shrink: 0;
-    }
-    .node-dot.online { background: var(--ok); box-shadow: 0 0 6px rgba(46, 204, 113, 0.7); }
-    .node-meta {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 10px;
-      color: var(--muted);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
-    /* Control bar */
-    .panel {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 12px;
-      margin-bottom: 14px;
-    }
-    .action-row {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 8px;
-      margin-bottom: 10px;
-    }
-    .label-grid {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 7px;
-    }
-    @media (min-width: 680px) {
-      .label-grid { grid-template-columns: repeat(6, 1fr); }
-    }
-    button {
-      appearance: none;
-      background: var(--surface-2);
       color: var(--text);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 10px 8px;
-      min-height: 42px;
-      font-size: 12px;
-      font-weight: 600;
+    }
+    .rec-toggle {
+      appearance: none;
+      background: transparent;
+      border: 0;
+      padding: 4px 0;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--muted);
       cursor: pointer;
-      transition: background 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
+    }
+    .rec-toggle.paused { color: var(--warn); }
+
+    .seg-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    @media (min-width: 600px) {
+      .seg-grid { grid-template-columns: repeat(6, 1fr); }
+    }
+    .seg-btn {
+      appearance: none;
+      background: var(--bg-subtle);
+      border: 1px solid transparent;
+      border-radius: 7px;
+      color: var(--text);
+      padding: 9px 6px;
+      min-height: 40px;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
       text-align: center;
-      line-height: 1.2;
     }
-    button:active { transform: scale(0.98); }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    button.active {
-      background: rgba(77, 163, 255, 0.18);
-      border-color: var(--accent);
-      color: #cfe6ff;
-    }
-    button.rec-btn.rec-on {
-      background: var(--danger-bg);
-      border-color: var(--danger);
-      color: #ff9c9c;
+    .seg-btn.active {
+      background: var(--text);
+      color: var(--bg);
+      font-weight: 600;
     }
 
-    /* Section headers & cards */
-    .section-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin: 14px 2px 8px;
-      font-size: 11px;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.07em;
+    /* Signal rows (flat list separated by hairlines, zero nested boxes) */
+    .group-title {
+      margin: 22px 0 6px;
+      font-size: 13px;
+      font-weight: 600;
       color: var(--muted);
     }
-    .grid {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 10px;
+    .ray-list {
+      border-top: 1px solid var(--line);
     }
-    @media (min-width: 640px) {
-      .grid { grid-template-columns: repeat(2, 1fr); }
+    .ray-row {
+      padding: 12px 0 10px;
+      border-bottom: 1px solid var(--line);
     }
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 12px 13px;
-      transition: border-color 0.2s ease, box-shadow 0.2s ease;
-    }
-    .card.standing { border-left: 3px solid var(--standing); }
-    .card.ceiling { border-left: 3px solid var(--accent); }
-    .card.triggered {
-      border-color: rgba(46, 204, 113, 0.7);
-      box-shadow: 0 0 0 1px rgba(46, 204, 113, 0.25);
-    }
-    .card-head {
+    .ray-top {
       display: flex;
-      justify-content: space-between;
       align-items: baseline;
-      gap: 8px;
-      margin-bottom: 10px;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 6px;
     }
-    .card-name {
-      font-size: 14px;
-      font-weight: 600;
+    .ray-name-wrap {
+      min-width: 0;
+      display: flex;
+      align-items: baseline;
+      gap: 7px;
+    }
+    .ray-name {
+      font-size: 15px;
+      font-weight: 550;
+      white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      white-space: nowrap;
     }
-    .card-tags {
-      display: flex;
-      align-items: center;
-      gap: 5px;
+    .ray-row.triggered .ray-name { color: var(--accent); }
+    .ray-via {
+      font-size: 12px;
+      color: var(--muted);
       flex-shrink: 0;
     }
-    .card-rloc {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 11px;
-      color: var(--muted);
-      background: var(--surface-2);
-      padding: 2px 6px;
-      border-radius: 6px;
-    }
-    .card-src {
-      font-size: 10px;
-      font-weight: 600;
-      color: #93c5fd;
-      background: rgba(77, 163, 255, 0.14);
-      padding: 2px 6px;
-      border-radius: 6px;
-    }
-    .metrics {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 6px;
-      margin-bottom: 10px;
-    }
-    .metric {
-      background: var(--surface-2);
-      border-radius: 8px;
-      padding: 6px 7px;
-      text-align: center;
-    }
-    .metric span {
-      display: block;
-      font-size: 10px;
-      color: var(--muted);
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-    }
-    .metric strong {
-      display: block;
-      margin-top: 2px;
-      font-size: 14px;
+    .ray-nums {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      flex-shrink: 0;
       font-variant-numeric: tabular-nums;
+      font-size: 13px;
     }
-    .metric strong.hot { color: #fbbf24; }
-    .metric strong.alert { color: #6ee7b7; }
-    .metric strong.muted { color: var(--muted); }
+    .num-rssi { font-weight: 600; color: var(--text); min-width: 56px; text-align: right; }
+    .num-delta { color: var(--muted); min-width: 48px; text-align: right; }
+    .num-delta.hot { color: var(--warn); font-weight: 600; }
+    .num-delta.alert { color: var(--accent); font-weight: 600; }
+    .num-std { color: var(--muted); min-width: 42px; text-align: right; }
+    .num-std.hot { color: var(--warn); }
+    .num-std.alert { color: var(--accent); font-weight: 600; }
+
     canvas.spark {
       width: 100%;
-      height: 58px;
+      height: 36px;
       display: block;
-      background: #0d141e;
-      border: 1px solid #1d293a;
-      border-radius: 8px;
     }
 
-    details.debug {
-      margin-top: 16px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 10px 12px;
-      font-size: 12px;
+    .empty-msg {
+      padding: 20px 0;
+      font-size: 14px;
       color: var(--muted);
     }
-    details.debug summary {
+
+    /* Setup & Diagnostics disclosure */
+    details.setup {
+      margin-top: 28px;
+      border-top: 1px solid var(--line);
+      padding-top: 14px;
+    }
+    details.setup summary {
       cursor: pointer;
+      font-size: 14px;
       font-weight: 600;
-      color: var(--text);
+      color: var(--muted);
       user-select: none;
     }
-    .debug-body {
-      margin-top: 8px;
+    .setup-body {
+      margin-top: 14px;
+    }
+    .node-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      margin-bottom: 14px;
+    }
+    .node-table th, .node-table td {
+      text-align: left;
+      padding: 7px 6px;
+      border-bottom: 1px solid var(--line);
+      font-variant-numeric: tabular-nums;
+    }
+    .node-table th {
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .node-table td.mono {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 11px;
+      font-size: 12px;
+    }
+    .st-off { color: var(--muted); }
+    .st-on { color: var(--accent); font-weight: 500; }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .act-btn {
+      appearance: none;
+      background: var(--bg-subtle);
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      color: var(--text);
+      padding: 8px 12px;
+      min-height: 38px;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .act-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .diag-mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--muted);
       line-height: 1.5;
       word-break: break-word;
-    }
-    .debug-actions {
-      margin-top: 10px;
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-    .debug-actions button {
-      min-height: 36px;
-      padding: 6px 12px;
+      margin-top: 6px;
     }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <header class="hero">
-      <div class="hero-inner">
-        <div class="hero-row">
-          <div class="title-group">
-            <h1><span id="connDot" class="conn-dot"></span><span id="heroTitle">Living Room RF Presence</span></h1>
-            <div id="subtitle" class="subline">Connecting</div>
-          </div>
-          <div id="occBadge" class="status-pill empty">EMPTY</div>
-        </div>
-        <div class="score-bar-row">
-          <div class="score-track"><div id="scoreFill" class="score-fill"></div></div>
-          <div id="scoreNum" class="score-num">Score 0.00</div>
-        </div>
-        <div id="statusBanner" class="toast"></div>
-      </div>
-    </header>
+  <nav class="topbar">
+    <div class="topbar-inner">
+      <div class="tabs" id="zoneTabs"></div>
+      <span id="connWarn" class="conn-warn">Disconnected</span>
+    </div>
+  </nav>
 
-    <div class="zone-strip" id="zoneStrip"></div>
-    <div class="node-strip" id="nodeStrip"></div>
-
-    <section class="panel">
-      <div class="action-row">
-        <button id="recBtn" class="rec-btn">Start Recording</button>
-        <button id="resetBaseBtn">Reset Baseline</button>
-        <button id="discoverBtn">Discover RLOC16</button>
+  <main class="wrap">
+    <section>
+      <div class="room-head">
+        <h1 id="roomTitle">Living Room</h1>
+        <div id="roomState" class="room-state">Empty</div>
       </div>
-      <div class="label-grid" id="labelButtons">
-        <button data-label="empty">Empty</button>
-        <button data-label="empty_with_bunnies">Empty + Bunnies</button>
-        <button data-label="walking">Walking</button>
-        <button data-label="sitting">Sitting</button>
-        <button data-label="bunny_near_sniffer">Bunny Near</button>
-        <button data-label="unlabeled">Unlabeled</button>
+      <div class="score-line">
+        <div class="score-track"><div id="scoreFill" class="score-fill"></div></div>
+        <div id="scoreMeta" class="score-meta">0.0</div>
+      </div>
+      <div id="notice" class="notice"></div>
+    </section>
+
+    <section class="tag-bar">
+      <div class="tag-head">
+        <span class="tag-title">Ground truth label</span>
+        <button id="recToggle" class="rec-toggle">Recording</button>
+      </div>
+      <div class="seg-grid" id="labelButtons">
+        <button class="seg-btn" data-label="empty">Empty</button>
+        <button class="seg-btn" data-label="empty_with_bunnies">Bunnies</button>
+        <button class="seg-btn" data-label="walking">Walking</button>
+        <button class="seg-btn" data-label="sitting">Sitting</button>
+        <button class="seg-btn" data-label="bunny_near_sniffer">Bunny near</button>
+        <button class="seg-btn" data-label="unlabeled">None</button>
       </div>
     </section>
 
-    <div id="standingHead" class="section-head">
-      <span>Horizontal / Cross-Room Rays</span>
-      <span id="standingCount">0 rays</span>
-    </div>
-    <div class="grid" id="standingGrid"></div>
+    <section id="crossSection" style="display:none">
+      <div class="group-title">Cross-room rays</div>
+      <div class="ray-list" id="crossList"></div>
+    </section>
 
-    <div class="section-head">
-      <span>Ceiling Rays</span>
-      <span id="ceilingCount">0 rays</span>
-    </div>
-    <div class="grid" id="ceilingGrid"></div>
+    <section>
+      <div class="group-title" id="ceilingTitle">Ceiling lights</div>
+      <div class="ray-list" id="ceilingList"></div>
+      <div id="emptyRays" class="empty-msg" style="display:none">No signals mapped for this room yet.</div>
+    </section>
 
-    <details class="debug">
-      <summary>Diagnostics &amp; Unmapped Thread Nodes</summary>
-      <div id="debugMeta" class="debug-body">Waiting for telemetry</div>
-      <div id="unknownBox" class="debug-body">Unmapped RLOC16s: none</div>
-      <div class="debug-actions">
-        <button id="discoverAllBtn">Re-discover All RLOC16</button>
-        <button id="resetAllBaseBtn">Reset All Baselines</button>
+    <details class="setup">
+      <summary id="setupSummary">Sniffers and diagnostics</summary>
+      <div class="setup-body">
+        <table class="node-table">
+          <thead>
+            <tr>
+              <th>Sniffer</th>
+              <th>Status</th>
+              <th>IP</th>
+              <th>Wi-Fi</th>
+              <th>Frames</th>
+            </tr>
+          </thead>
+          <tbody id="nodeTbody"></tbody>
+        </table>
+
+        <div class="actions">
+          <button id="discoverNewBtn" class="act-btn">Discover unmapped</button>
+          <button id="discoverAllBtn" class="act-btn">Rediscover all</button>
+          <button id="resetBaseBtn" class="act-btn">Reset room baseline</button>
+          <button id="resetAllBaseBtn" class="act-btn">Reset all baselines</button>
+        </div>
+
+        <div id="diagMeta" class="diag-mono"></div>
+        <div id="unknownBox" class="diag-mono"></div>
       </div>
     </details>
-  </div>
+  </main>
 
   <script>
-    const cardRegistry = new Map();
-    const zoneChipRegistry = new Map();
-    const nodePillRegistry = new Map();
+    const rowRegistry = new Map();
+    const tabRegistry = new Map();
+    const nodeRowRegistry = new Map();
     let selectedZone = null;
     let lastSnapshot = null;
     let unmappedCount = 0;
@@ -526,6 +488,24 @@ INDEX_HTML = """<!DOCTYPE html>
         .join(" ");
     }
 
+    function shortLightName(friendlyName, currentZone) {
+      const prefix = prettyZone(currentZone) + " - ";
+      if (friendlyName && friendlyName.startsWith(prefix)) {
+        return friendlyName.slice(prefix.length);
+      }
+      return friendlyName || "";
+    }
+
+    function formatElapsed(startedAt) {
+      if (!startedAt) return "";
+      const sec = Math.max(0, Math.floor(Date.now() / 1000 - startedAt));
+      if (sec < 60) return `${sec}s`;
+      const min = Math.floor(sec / 60);
+      if (min < 60) return `${min}m`;
+      const hr = Math.floor(min / 60);
+      return `${hr}h ${min % 60}m`;
+    }
+
     function sendCmd(obj) {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify(obj));
@@ -535,24 +515,28 @@ INDEX_HTML = """<!DOCTYPE html>
     document.querySelectorAll("#labelButtons button[data-label]").forEach((btn) => {
       btn.addEventListener("click", () => sendCmd({ action: "label", label: btn.dataset.label }));
     });
-    document.getElementById("recBtn").addEventListener("click", () => sendCmd({ action: "toggle_record" }));
+    document.getElementById("recToggle").addEventListener("click", () => sendCmd({ action: "toggle_record" }));
     document.getElementById("resetBaseBtn").addEventListener("click", () => {
       sendCmd({ action: "reset_baseline", zone: selectedZone });
     });
     document.getElementById("resetAllBaseBtn").addEventListener("click", () => {
       sendCmd({ action: "reset_baseline", zone: null });
     });
-    document.getElementById("discoverBtn").addEventListener("click", () => {
-      sendCmd({ action: "discover", only_unmapped: unmappedCount > 0 });
+    document.getElementById("discoverNewBtn").addEventListener("click", () => {
+      sendCmd({ action: "discover", only_unmapped: true });
     });
     document.getElementById("discoverAllBtn").addEventListener("click", () => {
       sendCmd({ action: "discover", only_unmapped: false });
     });
 
-    function drawSpark(canvas, values, baseline, color) {
+    function cssVar(name) {
+      return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    }
+
+    function drawSpark(canvas, values, baseline, isCross) {
       const dpr = window.devicePixelRatio || 1;
-      const cssW = canvas.clientWidth || 260;
-      const cssH = canvas.clientHeight || 58;
+      const cssW = canvas.clientWidth || 300;
+      const cssH = canvas.clientHeight || 36;
       const targetW = Math.round(cssW * dpr);
       const targetH = Math.round(cssH * dpr);
       if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -568,143 +552,123 @@ INDEX_HTML = """<!DOCTYPE html>
       const min = Math.min(...pts) - 1.5;
       const max = Math.max(...pts) + 1.5;
       const span = Math.max(4, max - min);
-      const padX = 6;
-      const padY = 7;
-      const plotW = cssW - padX * 2;
+      const padY = 4;
       const plotH = cssH - padY * 2;
       const toY = (v) => padY + plotH - ((v - min) / span) * plotH;
 
       if (baseline != null) {
         const by = toY(baseline);
         ctx.save();
-        ctx.strokeStyle = "rgba(138, 155, 179, 0.45)";
-        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = cssVar("--spark-base") || "rgba(128,128,128,0.4)";
+        ctx.setLineDash([3, 3]);
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(padX, by);
-        ctx.lineTo(cssW - padX, by);
+        ctx.moveTo(0, by);
+        ctx.lineTo(cssW, by);
         ctx.stroke();
         ctx.restore();
       }
 
       ctx.beginPath();
       values.forEach((v, i) => {
-        const x = padX + (i / (values.length - 1)) * plotW;
+        const x = (i / (values.length - 1)) * cssW;
         const y = toY(v);
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       });
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = cssVar(isCross ? "--spark-cross" : "--spark") || "#888";
+      ctx.lineWidth = 1.5;
       ctx.lineJoin = "round";
       ctx.stroke();
-
-      ctx.lineTo(padX + plotW, cssH - 2);
-      ctx.lineTo(padX, cssH - 2);
-      ctx.closePath();
-      const grad = ctx.createLinearGradient(0, 0, 0, cssH);
-      grad.addColorStop(0, color + "38");
-      grad.addColorStop(1, color + "03");
-      ctx.fillStyle = grad;
-      ctx.fill();
     }
 
-    function updateZoneStrip(zoneStates) {
-      const strip = document.getElementById("zoneStrip");
+    function updateTabs(zoneStates) {
+      const strip = document.getElementById("zoneTabs");
       const zones = Object.keys(zoneStates || {});
-      if (zones.length <= 1) {
-        strip.style.display = "none";
-        return;
-      }
-      strip.style.display = "flex";
       const seen = new Set();
+
       zones.forEach((z) => {
         seen.add(z);
         const st = zoneStates[z];
-        let entry = zoneChipRegistry.get(z);
+        let entry = tabRegistry.get(z);
         if (!entry) {
           const btn = document.createElement("button");
-          btn.className = "zone-chip";
-          btn.innerHTML = `<span class="z-dot"></span><span class="z-label"></span><span class="z-score"></span>`;
+          btn.className = "tab";
+          btn.innerHTML = `<span class="tab-dot"></span><span class="tab-lbl"></span>`;
           btn.addEventListener("click", () => {
             selectedZone = z;
             if (lastSnapshot) applySnapshot(lastSnapshot);
           });
           strip.appendChild(btn);
-          entry = {
-            el: btn,
-            dot: btn.querySelector(".z-dot"),
-            label: btn.querySelector(".z-label"),
-            score: btn.querySelector(".z-score"),
-          };
-          zoneChipRegistry.set(z, entry);
+          entry = { el: btn, lbl: btn.querySelector(".tab-lbl") };
+          tabRegistry.set(z, entry);
         }
         entry.el.classList.toggle("selected", z === selectedZone);
         entry.el.classList.toggle("occ", !!(st && st.occupied));
-        entry.dot.classList.toggle("occ", !!(st && st.occupied));
-        entry.label.textContent = prettyZone(z);
-        entry.score.textContent = st ? st.score.toFixed(1) : "0.0";
+        entry.lbl.textContent = prettyZone(z);
       });
 
-      for (const [z, entry] of zoneChipRegistry.entries()) {
+      for (const [z, entry] of tabRegistry.entries()) {
         if (!seen.has(z)) {
           entry.el.remove();
-          zoneChipRegistry.delete(z);
+          tabRegistry.delete(z);
         }
       }
     }
 
-    function updateNodeStrip(nodes) {
-      const strip = document.getElementById("nodeStrip");
-      if (!nodes || nodes.length === 0) {
-        strip.style.display = "none";
-        return;
-      }
-      strip.style.display = "grid";
+    function updateNodes(nodes) {
+      const tbody = document.getElementById("nodeTbody");
       const seen = new Set();
-      nodes.forEach((n) => {
+      let onlineCount = 0;
+
+      (nodes || []).forEach((n) => {
         seen.add(n.id);
-        let entry = nodePillRegistry.get(n.id);
+        if (n.online) onlineCount += 1;
+        let entry = nodeRowRegistry.get(n.id);
         if (!entry) {
-          const el = document.createElement("div");
-          el.className = "node-pill";
-          el.innerHTML = `
-            <div class="node-top">
-              <div class="node-name"><span class="node-dot"></span><span class="n-label"></span></div>
-              <span class="n-rssi"></span>
-            </div>
-            <div class="node-meta"></div>
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td class="n-id"></td>
+            <td class="n-st"></td>
+            <td class="n-ip mono"></td>
+            <td class="n-rssi"></td>
+            <td class="n-rx"></td>
           `;
-          strip.appendChild(el);
+          tbody.appendChild(tr);
           entry = {
-            el,
-            dot: el.querySelector(".node-dot"),
-            label: el.querySelector(".n-label"),
-            rssi: el.querySelector(".n-rssi"),
-            meta: el.querySelector(".node-meta"),
+            tr,
+            idEl: tr.querySelector(".n-id"),
+            stEl: tr.querySelector(".n-st"),
+            ipEl: tr.querySelector(".n-ip"),
+            rssiEl: tr.querySelector(".n-rssi"),
+            rxEl: tr.querySelector(".n-rx"),
           };
-          nodePillRegistry.set(n.id, entry);
+          nodeRowRegistry.set(n.id, entry);
         }
-        entry.el.classList.toggle("online", !!n.online);
-        entry.dot.classList.toggle("online", !!n.online);
-        entry.label.textContent = prettyZone(n.id);
-        entry.rssi.textContent = n.wifi_rssi != null ? `${n.wifi_rssi} dBm` : (n.online ? "LIVE" : "WAIT");
-        const ipPart = n.ip ? n.ip : "not seen";
-        entry.meta.textContent = n.online
-          ? `${ipPart} · ${n.frames_rx.toLocaleString()} rx`
-          : `waiting (${ipPart})`;
+        entry.idEl.textContent = prettyZone(n.id);
+        entry.stEl.textContent = n.online ? "Online" : "Offline";
+        entry.stEl.className = "n-st " + (n.online ? "st-on" : "st-off");
+        entry.ipEl.textContent = n.ip || "-";
+        entry.rssiEl.textContent = n.wifi_rssi != null ? `${n.wifi_rssi} dBm` : "-";
+        entry.rxEl.textContent = n.frames_rx ? n.frames_rx.toLocaleString() : "0";
       });
 
-      for (const [nid, entry] of nodePillRegistry.entries()) {
+      for (const [nid, entry] of nodeRowRegistry.entries()) {
         if (!seen.has(nid)) {
-          entry.el.remove();
-          nodePillRegistry.delete(nid);
+          entry.tr.remove();
+          nodeRowRegistry.delete(nid);
         }
       }
+
+      const total = (nodes || []).length;
+      const sumEl = document.getElementById("setupSummary");
+      sumEl.textContent = total > 0
+        ? `Sniffers (${onlineCount} of ${total} online) and diagnostics`
+        : "Sniffers and diagnostics";
     }
 
-    function getOrCreateCard(container, rayKey, isStanding) {
-      let entry = cardRegistry.get(rayKey);
+    function getOrCreateRow(container, rayKey) {
+      let entry = rowRegistry.get(rayKey);
       if (entry && entry.container === container) {
         return entry;
       }
@@ -712,20 +676,18 @@ INDEX_HTML = """<!DOCTYPE html>
         entry.el.remove();
       }
       const el = document.createElement("div");
-      el.className = "card " + (isStanding ? "standing" : "ceiling");
+      el.className = "ray-row";
       el.innerHTML = `
-        <div class="card-head">
-          <div class="card-name"></div>
-          <div class="card-tags">
-            <div class="card-src" style="display:none"></div>
-            <div class="card-rloc"></div>
+        <div class="ray-top">
+          <div class="ray-name-wrap">
+            <span class="ray-name"></span>
+            <span class="ray-via"></span>
           </div>
-        </div>
-        <div class="metrics">
-          <div class="metric"><span>RSSI</span><strong class="v-med">-</strong></div>
-          <div class="metric"><span>Delta</span><strong class="v-delta">-</strong></div>
-          <div class="metric"><span>3s Std</span><strong class="v-std">-</strong></div>
-          <div class="metric"><span>Rate</span><strong class="v-rate">-</strong></div>
+          <div class="ray-nums">
+            <span class="num-rssi">-</span>
+            <span class="num-delta">-</span>
+            <span class="num-std">-</span>
+          </div>
         </div>
         <canvas class="spark"></canvas>
       `;
@@ -733,59 +695,49 @@ INDEX_HTML = """<!DOCTYPE html>
       entry = {
         el,
         container,
-        nameEl: el.querySelector(".card-name"),
-        srcEl: el.querySelector(".card-src"),
-        rlocEl: el.querySelector(".card-rloc"),
-        medEl: el.querySelector(".v-med"),
-        deltaEl: el.querySelector(".v-delta"),
-        stdEl: el.querySelector(".v-std"),
-        rateEl: el.querySelector(".v-rate"),
+        nameEl: el.querySelector(".ray-name"),
+        viaEl: el.querySelector(".ray-via"),
+        rssiEl: el.querySelector(".num-rssi"),
+        deltaEl: el.querySelector(".num-delta"),
+        stdEl: el.querySelector(".num-std"),
         canvas: el.querySelector("canvas.spark"),
       };
-      cardRegistry.set(rayKey, entry);
+      rowRegistry.set(rayKey, entry);
       return entry;
     }
 
-    function updateCards(container, items, isStanding, activeSet, showSnifferBadge) {
+    function updateRows(container, items, isCross, activeSet, currentZone, showVia) {
       const seen = new Set();
       items.forEach((f) => {
         const key = f.ray_key || `${f.sniffer_id}:${f.bulb_name}`;
         seen.add(key);
-        const c = getOrCreateCard(container, key, isStanding);
+        const r = getOrCreateRow(container, key);
         const isActive = activeSet.has(key) || activeSet.has(f.bulb_name);
-        c.el.classList.toggle("triggered", isActive);
-        c.nameEl.textContent = f.friendly_name;
-        c.rlocEl.textContent = f.rloc16 || "unmapped";
+        r.el.classList.toggle("triggered", isActive);
+        r.nameEl.textContent = shortLightName(f.friendly_name, currentZone);
+        r.viaEl.textContent = showVia ? `via ${f.sniffer_id}` : "";
 
-        if (showSnifferBadge) {
-          c.srcEl.style.display = "inline-block";
-          c.srcEl.textContent = f.sniffer_id;
-        } else {
-          c.srcEl.style.display = "none";
-        }
-
-        c.medEl.textContent = f.median_rssi_1s == null ? "-" : f.median_rssi_1s.toFixed(1);
+        r.rssiEl.textContent = f.median_rssi_1s == null ? "-" : `${f.median_rssi_1s.toFixed(0)} dBm`;
 
         if (f.baseline_delta == null) {
-          c.deltaEl.textContent = "-";
-          c.deltaEl.className = "v-delta muted";
+          r.deltaEl.textContent = "-";
+          r.deltaEl.className = "num-delta";
         } else {
           const d = f.baseline_delta;
-          c.deltaEl.textContent = (d >= 0 ? "+" : "") + d.toFixed(1);
-          c.deltaEl.className = "v-delta" + (Math.abs(d) >= 2.2 ? " alert" : Math.abs(d) >= 1.1 ? " hot" : "");
+          r.deltaEl.textContent = `Δ ${d >= 0 ? "+" : ""}${d.toFixed(1)}`;
+          r.deltaEl.className = "num-delta" + (Math.abs(d) >= 2.2 ? " alert" : Math.abs(d) >= 1.1 ? " hot" : "");
         }
 
-        c.stdEl.textContent = f.std_rssi_3s.toFixed(2);
-        c.stdEl.className = "v-std" + (f.std_rssi_3s >= 1.8 ? " alert" : f.std_rssi_3s >= 1.1 ? " hot" : "");
-        c.rateEl.textContent = f.packet_rate_hz.toFixed(1) + " Hz";
+        r.stdEl.textContent = `σ ${f.std_rssi_3s.toFixed(1)}`;
+        r.stdEl.className = "num-std" + (f.std_rssi_3s >= 1.8 ? " alert" : f.std_rssi_3s >= 1.1 ? " hot" : "");
 
-        drawSpark(c.canvas, f.recent_medians, f.baseline_ema, isStanding ? "#f0b429" : "#4da3ff");
+        drawSpark(r.canvas, f.recent_medians, f.baseline_ema, isCross);
       });
 
-      for (const [key, entry] of cardRegistry.entries()) {
+      for (const [key, entry] of rowRegistry.entries()) {
         if (entry.container === container && !seen.has(key)) {
           entry.el.remove();
-          cardRegistry.delete(key);
+          rowRegistry.delete(key);
         }
       }
     }
@@ -799,50 +751,54 @@ INDEX_HTML = """<!DOCTYPE html>
       }
 
       const st = zoneStates[selectedZone] || data.state;
-      document.getElementById("heroTitle").textContent = `${prettyZone(selectedZone)} RF Presence`;
+      document.getElementById("roomTitle").textContent = prettyZone(selectedZone);
 
-      const baseText = st && st.baseline_frozen ? "Base frozen" : "Base adapting";
-      document.getElementById("subtitle").textContent =
-        `Ch ${data.channel} · Quiet ${st ? st.quiet_seconds : 0}s · ${baseText} · ${data.total_frames.toLocaleString()} frames`;
-
-      const score = st ? st.score : 0;
-      document.getElementById("scoreNum").textContent = `Score ${score.toFixed(2)}`;
-      document.getElementById("scoreFill").style.width = `${Math.min(100, (score / 6.0) * 100)}%`;
-
-      const badge = document.getElementById("occBadge");
-      if (st && st.occupied) {
-        badge.className = "status-pill occupied";
-        badge.textContent = st.state === "motion" ? "OCCUPIED · MOTION" : "OCCUPIED · STATIC";
+      const stateEl = document.getElementById("roomState");
+      const occ = !!(st && st.occupied);
+      stateEl.classList.toggle("occ", occ);
+      if (!occ) {
+        stateEl.textContent = "Empty";
       } else {
-        badge.className = "status-pill empty";
-        badge.textContent = "EMPTY";
+        stateEl.textContent = st.state === "motion" ? "Occupied, moving" : "Occupied, still";
       }
 
-      updateZoneStrip(zoneStates);
-      updateNodeStrip(data.sniffer_nodes || []);
+      const score = st ? st.score : 0;
+      const fill = document.getElementById("scoreFill");
+      fill.style.width = `${Math.min(100, (score / 6.0) * 100)}%`;
+      fill.classList.toggle("occ", occ);
+      const quietText = st && !occ ? `, quiet ${Math.round(st.quiet_seconds)}s` : "";
+      document.getElementById("scoreMeta").textContent = `Score ${score.toFixed(1)}${quietText}`;
+
+      updateTabs(zoneStates);
+      updateNodes(data.sniffer_nodes || []);
 
       document.querySelectorAll("#labelButtons button[data-label]").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.label === data.label);
       });
 
-      const recBtn = document.getElementById("recBtn");
-      recBtn.classList.toggle("rec-on", !!data.recording);
-      recBtn.textContent = data.recording ? "● Stop Recording" : "Start Recording";
+      const recBtn = document.getElementById("recToggle");
+      recBtn.classList.toggle("paused", !data.recording);
+      const elapsed = formatElapsed(data.recording_started_at);
+      recBtn.textContent = data.recording
+        ? (elapsed ? `Recording ${elapsed}` : "Recording")
+        : "Recording paused";
 
       const allFeats = data.features || [];
       const uniqueUnmapped = new Set(allFeats.filter((f) => !f.rloc16).map((f) => f.bulb_name));
       unmappedCount = uniqueUnmapped.size;
 
-      const discBtn = document.getElementById("discoverBtn");
-      discBtn.disabled = !!data.discovering;
-      discBtn.textContent = data.discovering
+      const discNew = document.getElementById("discoverNewBtn");
+      const discAll = document.getElementById("discoverAllBtn");
+      discNew.disabled = !!data.discovering || unmappedCount === 0;
+      discAll.disabled = !!data.discovering;
+      discNew.textContent = data.discovering
         ? "Discovering"
-        : (unmappedCount > 0 ? `Discover (${unmappedCount} new)` : "Discover RLOC16");
+        : `Discover unmapped (${unmappedCount})`;
 
-      const toast = document.getElementById("statusBanner");
-      const msg = data.status_message || (data.recording && data.recording_path ? `Recording to ${data.recording_path}` : "");
-      toast.textContent = msg;
-      toast.classList.toggle("show", !!msg);
+      const notice = document.getElementById("notice");
+      const msg = data.status_message || "";
+      notice.textContent = msg;
+      notice.classList.toggle("show", !!msg);
 
       const zoneKeyMap = data.zone_ray_keys || null;
       let feats = allFeats;
@@ -852,38 +808,39 @@ INDEX_HTML = """<!DOCTYPE html>
       }
 
       const distinctSniffers = new Set(feats.map((f) => f.sniffer_id));
-      const showSnifferBadge = distinctSniffers.size > 1 || (feats.length > 0 && !distinctSniffers.has(selectedZone));
+      const showVia = distinctSniffers.size > 1 || (feats.length > 0 && !distinctSniffers.has(selectedZone));
 
-      const standing = feats.filter((f) => f.role === "standing");
-      const ceiling = feats.filter((f) => f.role !== "standing");
+      const cross = feats.filter((f) => f.role === "standing" || f.zone !== selectedZone);
+      const ceiling = feats.filter((f) => !(f.role === "standing" || f.zone !== selectedZone));
       const activeSet = new Set((st && st.active_bulbs) || []);
 
-      document.getElementById("standingHead").style.display = standing.length ? "flex" : "none";
-      document.getElementById("standingCount").textContent = `${standing.length} ray${standing.length === 1 ? "" : "s"}`;
-      document.getElementById("ceilingCount").textContent = `${ceiling.length} ray${ceiling.length === 1 ? "" : "s"}`;
+      document.getElementById("crossSection").style.display = cross.length ? "block" : "none";
+      document.getElementById("ceilingTitle").style.display = ceiling.length ? "block" : "none";
+      document.getElementById("emptyRays").style.display = feats.length === 0 ? "block" : "none";
 
-      updateCards(document.getElementById("standingGrid"), standing, true, activeSet, showSnifferBadge);
-      updateCards(document.getElementById("ceilingGrid"), ceiling, false, activeSet, showSnifferBadge);
+      updateRows(document.getElementById("crossList"), cross, true, activeSet, selectedZone, showVia);
+      updateRows(document.getElementById("ceilingList"), ceiling, false, activeSet, selectedZone, showVia);
 
-      document.getElementById("debugMeta").textContent =
-        `Sniffer: ${data.sniffer_label} | Zone: ${selectedZone} | Label: ${data.label} | Active: ${Array.from(activeSet).join(", ") || "none"}`;
+      const recPath = data.recording_path ? ` | file ${data.recording_path}` : "";
+      document.getElementById("diagMeta").textContent =
+        `ch ${data.channel} | frames ${data.total_frames.toLocaleString()} | baseline ${st && st.baseline_frozen ? "frozen" : "adapting"}${recPath}`;
 
       const unk = Object.entries(data.unknown_rlocs || {})
         .sort((a, b) => b[1].count - a[1].count)
         .slice(0, 8)
-        .map(([k, v]) => `${k} (${v.count} @ ${v.last_rssi} dBm)`);
+        .map(([k, v]) => `${k} (${v.count}, ${v.last_rssi} dBm)`);
       document.getElementById("unknownBox").textContent =
-        "Unmapped RLOC16s: " + (unk.length ? unk.join(", ") : "none");
+        unk.length ? `Unmapped Thread nodes: ${unk.join(", ")}` : "";
     }
 
     function connectWs() {
-      const dot = document.getElementById("connDot");
+      const warn = document.getElementById("connWarn");
       const wsUrl = new URL("ws", window.location.href);
       wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
       ws = new WebSocket(wsUrl.toString());
 
       ws.onopen = () => {
-        dot.className = "conn-dot live";
+        warn.classList.remove("show");
       };
       ws.onmessage = (ev) => {
         try {
@@ -891,7 +848,7 @@ INDEX_HTML = """<!DOCTYPE html>
         } catch (_) {}
       };
       ws.onclose = () => {
-        dot.className = "conn-dot err";
+        warn.classList.add("show");
         if (!reconnectTimer) {
           reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
@@ -900,7 +857,7 @@ INDEX_HTML = """<!DOCTYPE html>
         }
       };
       ws.onerror = () => {
-        dot.className = "conn-dot err";
+        warn.classList.add("show");
       };
     }
 
@@ -921,12 +878,14 @@ class WebDashboardHub:
         on_toggle_record: Callable[[], None],
         on_reset_baseline: Callable[..., None],
         on_discover: Callable[..., None] | None = None,
+        get_bulb_rlocs: Callable[[], list[dict[str, Any]]] | None = None,
         recordings_dir: str | Path = "recordings",
     ) -> None:
         self.on_label = on_label
         self.on_toggle_record = on_toggle_record
         self.on_reset_baseline = on_reset_baseline
         self.on_discover = on_discover
+        self.get_bulb_rlocs = get_bulb_rlocs
         self.recordings_dir = Path(recordings_dir)
         self._clients: set[WebSocket] = set()
         self._latest_payload: str | None = None
@@ -964,6 +923,12 @@ class WebDashboardHub:
             if self._latest_payload is None:
                 return {"status": "starting"}
             return json.loads(self._latest_payload)
+
+        @app.get("/api/config/rlocs")
+        async def api_rlocs() -> dict[str, Any]:
+            if self.get_bulb_rlocs is None:
+                return {"bulbs": []}
+            return {"bulbs": self.get_bulb_rlocs()}
 
         @app.get("/api/recordings")
         async def list_recordings() -> dict[str, Any]:
@@ -1046,6 +1011,7 @@ class WebDashboardHub:
         unknown_rlocs: dict[str, dict[str, float | int]],
         discovering: bool = False,
         status_message: str = "",
+        recording_started_at: float | None = None,
         zone_states: dict[str, PresenceState] | None = None,
         zone_ray_keys: dict[str, list[str]] | None = None,
         sniffer_nodes: list[SnifferNodeStatus] | None = None,
@@ -1066,6 +1032,7 @@ class WebDashboardHub:
                 "features": [asdict(f) for f in features],
                 "label": label,
                 "recording": recording,
+                "recording_started_at": recording_started_at,
                 "recording_path": recording_path,
                 "total_frames": total_frames,
                 "unknown_rlocs": unknown_rlocs,

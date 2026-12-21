@@ -156,6 +156,9 @@ def load_config(path: str | Path) -> AppConfig:
 
     recording = RecordingConfig(
         output_dir=str(recording_raw.get("output_dir", "recordings")),
+        auto_record=bool(recording_raw.get("auto_record", False)),
+        rotate_hours=float(recording_raw.get("rotate_hours", 6.0)),
+        max_sessions=int(recording_raw.get("max_sessions", 24)),
     )
 
     sniffers: list[SnifferNodeConfig] = []
@@ -241,6 +244,9 @@ def save_config(cfg: AppConfig, path: str | Path) -> None:
         },
         "recording": {
             "output_dir": cfg.recording.output_dir,
+            "auto_record": cfg.recording.auto_record,
+            "rotate_hours": cfg.recording.rotate_hours,
+            "max_sessions": cfg.recording.max_sessions,
         },
     }
 

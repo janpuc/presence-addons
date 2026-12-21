@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import shutil
 import statistics
 import time
 from collections import defaultdict
@@ -56,6 +57,7 @@ class SessionRecorder:
         self.config = config
         self.session_dir: Path | None = None
         self.active: bool = False
+        self.started_at: float | None = None
         self.current_label: GroundTruthLabel = "unlabeled"
         self.raw_count: int = 0
         self.feature_rows: int = 0
@@ -112,10 +114,40 @@ class SessionRecorder:
         )
 
         self.active = True
+        self.started_at = time.time()
         self.raw_count = 0
         self.feature_rows = 0
         self.set_label(label)
+        self._prune_old_sessions()
         return self.session_dir
+
+    def _prune_old_sessions(self) -> None:
+        max_keep = max(1, int(self.config.recording.max_sessions))
+        if not self.base_dir.exists():
+            return
+        sessions = sorted(
+            (p for p in self.base_dir.iterdir() if p.is_dir()),
+            key=lambda p: p.name,
+            reverse=True,
+        )
+        for old_dir in sessions[max_keep:]:
+            if old_dir != self.session_dir:
+                shutil.rmtree(old_dir, ignore_errors=True)
+
+    def maybe_rotate(self, now: float | None = None) -> bool:
+        """Rotate to a fresh timestamped session directory when rotate_hours elapses."""
+        if not self.active or self.started_at is None:
+            return False
+        rotate_s = float(self.config.recording.rotate_hours) * 3600.0
+        if rotate_s <= 0:
+            return False
+        now_ts = time.time() if now is None else now
+        if (now_ts - self.started_at) < rotate_s:
+            return False
+        keep_label = self.current_label
+        self.stop()
+        self.start(label=keep_label)
+        return True
 
     def set_label(self, label: GroundTruthLabel) -> None:
         if label not in VALID_LABELS:
@@ -193,6 +225,7 @@ class SessionRecorder:
         if not self.active:
             return
         self.active = False
+        self.started_at = None
         for fh in (self._raw_fh, self._feat_fh, self._labels_fh):
             if fh is not None:
                 try:

@@ -165,9 +165,12 @@ class DetectorConfig:
 
 @dataclass(slots=True)
 class RecordingConfig:
-    """Feasibility session recording settings."""
+    """Feasibility and continuous session recording settings."""
 
     output_dir: str = "recordings"
+    auto_record: bool = False
+    rotate_hours: float = 6.0
+    max_sessions: int = 24
 
 
 @dataclass(slots=True)
