@@ -1,8 +1,8 @@
-"""Sequential RLOC16 auto-discovery mapper for Thread bulbs.
+"""Sequential RLOC16 auto-discovery mapper for Thread bulbs across 1 or more sniffers.
 
-Pings one configured bulb IPv6 exclusively at ~5 Hz for 3-5 seconds and watches
-the passive 802.15.4 sniffer stream for the short RLOC16 whose packet rate spikes
-cleanly above the background rate.
+Pings one configured bulb IPv6 exclusively at ~5 Hz for 3-4 seconds and watches
+all passive 802.15.4 sniffers for the short RLOC16 whose packet rate spikes
+cleanly above background on its strongest-hearing sniffer.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import asyncio
 import statistics
 import time
 from collections import Counter, defaultdict
+from collections.abc import Callable
 
 from .interfaces import Pinger, SnifferSource
 from .models import BulbConfig, DiscoveryResult, RawFrame
@@ -56,7 +57,7 @@ class RLOC16Discoverer:
         pinger: Pinger,
         *,
         baseline_s: float = 1.5,
-        burst_s: float = 4.0,
+        burst_s: float = 3.5,
         ping_hz: float = 5.0,
         min_spike_hz: float = 1.5,
         min_burst_frames: int = 4,
@@ -80,22 +81,29 @@ class RLOC16Discoverer:
         self,
         bulbs: list[BulbConfig],
         *,
-        settle_s: float = 0.5,
+        settle_s: float = 0.4,
+        on_progress: Callable[[int, int, BulbConfig], None] | None = None,
     ) -> list[DiscoveryResult]:
         """Discover RLOC16 mappings for every bulb sequentially."""
         bg_frames = await _collect_frames_for(self.sniffer, self.baseline_s)
-        bg_counts: Counter[str] = Counter()
+        # Track background rate per (sniffer_id, src) so multi-sniffer copies never inflate rates
+        bg_counts_per_sniffer: Counter[tuple[str, str]] = Counter()
         for f in bg_frames:
             if f.mode == 2:
-                bg_counts[f.src] += 1
+                bg_counts_per_sniffer[(f.sniffer_id, f.src)] += 1
                 self.observed_rlocs[f.src] += 1
 
-        bg_rates = {src: count / max(0.1, self.baseline_s) for src, count in bg_counts.items()}
+        bg_rates = {
+            key: count / max(0.1, self.baseline_s) for key, count in bg_counts_per_sniffer.items()
+        }
 
         results: list[DiscoveryResult] = []
         claimed_rlocs: dict[str, str] = {}
+        total = len(bulbs)
 
-        for bulb in bulbs:
+        for idx, bulb in enumerate(bulbs, start=1):
+            if on_progress is not None:
+                on_progress(idx, total, bulb)
             if settle_s > 0:
                 await asyncio.sleep(settle_s)
 
@@ -106,22 +114,31 @@ class RLOC16Discoverer:
                 burst_task=burst_task,
             )
 
-            short_counts: Counter[str] = Counter()
-            rssi_by_src: dict[str, list[int]] = defaultdict(list)
+            counts_by_sniffer_src: Counter[tuple[str, str]] = Counter()
+            rssi_by_sniffer_src: dict[tuple[str, str], list[int]] = defaultdict(list)
             for f in frames:
                 if f.mode == 2:
-                    short_counts[f.src] += 1
-                    rssi_by_src[f.src].append(f.rssi)
+                    key = (f.sniffer_id, f.src)
+                    counts_by_sniffer_src[key] += 1
+                    rssi_by_sniffer_src[key].append(f.rssi)
                     self.observed_rlocs[f.src] += 1
 
-            candidates: list[tuple[float, str, int, float, float]] = []
-            for src, cnt in short_counts.items():
+            # For each candidate src, pick the sniffer that observed the cleanest spike
+            best_by_src: dict[str, tuple[float, str, int, float, float, str, float]] = {}
+            for (sid, src), cnt in counts_by_sniffer_src.items():
                 burst_rate = cnt / max(0.1, self.burst_s)
-                bg_rate = bg_rates.get(src, 0.0)
+                bg_rate = bg_rates.get((sid, src), 0.0)
                 spike = burst_rate - bg_rate
-                candidates.append((spike, src, cnt, bg_rate, burst_rate))
+                med_rssi = float(statistics.median(rssi_by_sniffer_src[(sid, src)]))
+                prev = best_by_src.get(src)
+                if prev is None or (spike, med_rssi, cnt) > (prev[0], prev[6], prev[2]):
+                    best_by_src[src] = (spike, src, cnt, bg_rate, burst_rate, sid, med_rssi)
 
-            candidates.sort(key=lambda item: (item[0], item[2]), reverse=True)
+            candidates = sorted(
+                best_by_src.values(),
+                key=lambda item: (item[0], item[2], item[6]),
+                reverse=True,
+            )
 
             if (
                 not candidates
@@ -145,24 +162,28 @@ class RLOC16Discoverer:
                 )
                 continue
 
-            top_spike, top_src, top_cnt, top_bg, top_burst = candidates[0]
+            top_spike, top_src, top_cnt, top_bg, top_burst, top_sid, med_rssi = candidates[0]
             second_spike = max(0.0, candidates[1][0]) if len(candidates) > 1 else 0.0
             confidence = round(top_spike / max(1e-6, top_spike + second_spike), 3)
-            med_rssi = float(statistics.median(rssi_by_src[top_src]))
 
-            note = ""
+            note = f"strongest on {top_sid} ({med_rssi:.0f} dBm)"
             if top_src in claimed_rlocs:
-                # If the top spiker is already claimed (e.g. a shared parent router relay),
-                # check if the second candidate is a clean unclaimed child RLOC16.
                 if (
                     len(candidates) > 1
                     and candidates[1][1] not in claimed_rlocs
                     and candidates[1][0] >= self.min_spike_hz
                     and candidates[1][2] >= self.min_burst_frames
                 ):
-                    top_spike, top_src, top_cnt, top_bg, top_burst = candidates[1]
-                    med_rssi = float(statistics.median(rssi_by_src[top_src]))
-                    note = "Skipped shared relay RLOC16; selected direct child RLOC16."
+                    (
+                        top_spike,
+                        top_src,
+                        top_cnt,
+                        top_bg,
+                        top_burst,
+                        top_sid,
+                        med_rssi,
+                    ) = candidates[1]
+                    note = f"Skipped shared relay; direct child on {top_sid} ({med_rssi:.0f} dBm)."
                 else:
                     note = (
                         f"Warning: {top_src} also spiked for {claimed_rlocs[top_src]} "

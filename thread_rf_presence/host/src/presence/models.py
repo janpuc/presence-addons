@@ -65,6 +65,7 @@ class BulbConfig:
     ipv6: str
     role: BulbRole = "ceiling"
     zone: str = "living_room"
+    extra_zones: list[str] = field(default_factory=list)
     friendly_name: str = ""
     model: str = ""
     matter_node_id: int | None = None
@@ -76,13 +77,41 @@ class BulbConfig:
             self.friendly_name = self.name
         if self.rloc16 is not None:
             self.rloc16 = normalize_hex_addr(self.rloc16)
+        self.extra_zones = [
+            z.strip().lower() for z in self.extra_zones if z and z.strip().lower() != self.zone
+        ]
+
+
+@dataclass(slots=True)
+class SnifferNodeConfig:
+    """Configuration for one physical XIAO ESP32-C6 sniffer node."""
+
+    id: str
+    zone: str
+    ip: str | None = None
+
+
+@dataclass(slots=True)
+class SnifferNodeStatus:
+    """Live telemetry snapshot for one physical XIAO ESP32-C6 sniffer node."""
+
+    id: str
+    zone: str
+    ip: str | None = None
+    last_seen_ts: float | None = None
+    frames_rx: int = 0
+    udp_packets: int = 0
+    wifi_rssi: int | None = None
+    channel: int | None = None
+    dropped: int = 0
+    online: bool = False
 
 
 @dataclass(slots=True)
 class SnifferConfig:
-    """Configuration for the local USB or wireless batched-UDP sniffer."""
+    """Configuration for the local USB or wireless batched-UDP sniffer listener."""
 
-    id: str = "living_room_usb_1"
+    id: str = "living_room"
     mode: Literal["serial", "udp"] = "serial"
     serial_device: str = "auto"
     baudrate: int = 115200
@@ -146,6 +175,7 @@ class AppConfig:
     """Top-level configuration object loaded from config.yaml."""
 
     sniffer: SnifferConfig = field(default_factory=SnifferConfig)
+    sniffers: list[SnifferNodeConfig] = field(default_factory=list)
     thread: ThreadConfig = field(default_factory=ThreadConfig)
     pinger: PingerConfig = field(default_factory=PingerConfig)
     detector: DetectorConfig = field(default_factory=DetectorConfig)
@@ -175,6 +205,12 @@ class RayFeatures:
     sample_count_1s: int
     sample_count_3s: int
     recent_medians: list[float] = field(default_factory=list)
+    zone: str = "living_room"
+    ray_key: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.ray_key:
+            self.ray_key = f"{self.sniffer_id}:{self.bulb_name}"
 
 
 @dataclass(slots=True)

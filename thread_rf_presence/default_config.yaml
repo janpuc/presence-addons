@@ -1,5 +1,5 @@
 sniffer:
-  id: living_room_c6_1
+  id: living_room
   mode: udp
   udp_bind_host: "0.0.0.0"
   udp_port: 5515
@@ -8,13 +8,23 @@ sniffer:
   channel: 15
   antenna: internal
 
+sniffers:
+  - id: living_room
+    zone: living_room
+  - id: kitchen
+    zone: kitchen
+  - id: office
+    zone: office
+  - id: bedroom
+    zone: bedroom
+
 thread:
   network_name: ""
   pan_id: ""
   omr_prefix: ""
 
 pinger:
-  interval_ms: 100
+  interval_ms: 50
   payload_bytes: 12
   timeout_s: 1.0
 
@@ -30,8 +40,8 @@ detector:
   ceiling_weight: 1.0
   min_active_bulbs: 2
   enter_score_threshold: 2.2
-  exit_score_threshold: 1.2
-  occupied_hold_s: 15.0
+  exit_score_threshold: 0.9
+  occupied_hold_s: 30.0
 
 recording:
   output_dir: /share/presence_recordings

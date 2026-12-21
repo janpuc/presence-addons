@@ -1,8 +1,9 @@
-"""Lightweight FastAPI + WebSocket diagnostic UI with ground-truth tagging buttons."""
+"""Lightweight FastAPI + WebSocket multi-zone diagnostic UI with scroll-stable mobile cards."""
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 from collections.abc import Callable
 from dataclasses import asdict
@@ -12,7 +13,13 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, PlainTextResponse
 
-from .models import VALID_LABELS, GroundTruthLabel, PresenceState, RayFeatures
+from .models import (
+    VALID_LABELS,
+    GroundTruthLabel,
+    PresenceState,
+    RayFeatures,
+    SnifferNodeStatus,
+)
 from .recorder import analyze_session
 
 INDEX_HTML = """<!DOCTYPE html>
@@ -51,19 +58,19 @@ INDEX_HTML = """<!DOCTYPE html>
     .wrap {
       max-width: 980px;
       margin: 0 auto;
-      padding: 12px 14px 36px;
+      padding: 0 14px 36px;
     }
     /* Sticky live status bar */
     .hero {
       position: sticky;
       top: 0;
       z-index: 20;
-      background: rgba(11, 16, 23, 0.9);
+      background: rgba(11, 16, 23, 0.92);
       backdrop-filter: blur(12px);
       -webkit-backdrop-filter: blur(12px);
       border-bottom: 1px solid var(--border);
       padding: 12px 14px;
-      margin: 0 -14px 14px;
+      margin: 0 -14px 12px;
     }
     .hero-inner {
       max-width: 952px;
@@ -151,6 +158,105 @@ INDEX_HTML = """<!DOCTYPE html>
       display: none;
     }
     .toast.show { display: block; }
+
+    /* Zone switcher strip */
+    .zone-strip {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding: 2px 0 10px;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+    }
+    .zone-strip::-webkit-scrollbar { display: none; }
+    .zone-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      flex: 0 0 auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 8px 13px;
+      min-height: 38px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .zone-chip.selected {
+      background: rgba(77, 163, 255, 0.16);
+      border-color: var(--accent);
+      color: #dbeeff;
+    }
+    .zone-chip.occ {
+      border-color: rgba(46, 204, 113, 0.55);
+    }
+    .z-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #475569;
+    }
+    .z-dot.occ { background: var(--ok); box-shadow: 0 0 6px rgba(46, 204, 113, 0.75); }
+    .z-score {
+      font-variant-numeric: tabular-nums;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    /* Sniffer nodes status bar */
+    .node-strip {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 7px;
+      margin-bottom: 12px;
+    }
+    @media (min-width: 680px) {
+      .node-strip { grid-template-columns: repeat(4, 1fr); }
+    }
+    .node-pill {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .node-pill.online {
+      border-color: rgba(46, 204, 113, 0.45);
+    }
+    .node-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .node-name {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .node-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #475569;
+      flex-shrink: 0;
+    }
+    .node-dot.online { background: var(--ok); box-shadow: 0 0 6px rgba(46, 204, 113, 0.7); }
+    .node-meta {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 10px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
 
     /* Control bar */
     .panel {
@@ -249,6 +355,12 @@ INDEX_HTML = """<!DOCTYPE html>
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    .card-tags {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
     .card-rloc {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 11px;
@@ -256,7 +368,14 @@ INDEX_HTML = """<!DOCTYPE html>
       background: var(--surface-2);
       padding: 2px 6px;
       border-radius: 6px;
-      flex-shrink: 0;
+    }
+    .card-src {
+      font-size: 10px;
+      font-weight: 600;
+      color: #93c5fd;
+      background: rgba(77, 163, 255, 0.14);
+      padding: 2px 6px;
+      border-radius: 6px;
     }
     .metrics {
       display: grid;
@@ -317,6 +436,16 @@ INDEX_HTML = """<!DOCTYPE html>
       line-height: 1.5;
       word-break: break-word;
     }
+    .debug-actions {
+      margin-top: 10px;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .debug-actions button {
+      min-height: 36px;
+      padding: 6px 12px;
+    }
   </style>
 </head>
 <body>
@@ -325,7 +454,7 @@ INDEX_HTML = """<!DOCTYPE html>
       <div class="hero-inner">
         <div class="hero-row">
           <div class="title-group">
-            <h1><span id="connDot" class="conn-dot"></span>Living Room RF Presence</h1>
+            <h1><span id="connDot" class="conn-dot"></span><span id="heroTitle">Living Room RF Presence</span></h1>
             <div id="subtitle" class="subline">Connecting</div>
           </div>
           <div id="occBadge" class="status-pill empty">EMPTY</div>
@@ -337,6 +466,9 @@ INDEX_HTML = """<!DOCTYPE html>
         <div id="statusBanner" class="toast"></div>
       </div>
     </header>
+
+    <div class="zone-strip" id="zoneStrip"></div>
+    <div class="node-strip" id="nodeStrip"></div>
 
     <section class="panel">
       <div class="action-row">
@@ -354,8 +486,8 @@ INDEX_HTML = """<!DOCTYPE html>
       </div>
     </section>
 
-    <div class="section-head">
-      <span>Horizontal / Cross-Couch Rays</span>
+    <div id="standingHead" class="section-head">
+      <span>Horizontal / Cross-Room Rays</span>
       <span id="standingCount">0 rays</span>
     </div>
     <div class="grid" id="standingGrid"></div>
@@ -370,13 +502,29 @@ INDEX_HTML = """<!DOCTYPE html>
       <summary>Diagnostics &amp; Unmapped Thread Nodes</summary>
       <div id="debugMeta" class="debug-body">Waiting for telemetry</div>
       <div id="unknownBox" class="debug-body">Unmapped RLOC16s: none</div>
+      <div class="debug-actions">
+        <button id="discoverAllBtn">Re-discover All RLOC16</button>
+        <button id="resetAllBaseBtn">Reset All Baselines</button>
+      </div>
     </details>
   </div>
 
   <script>
     const cardRegistry = new Map();
+    const zoneChipRegistry = new Map();
+    const nodePillRegistry = new Map();
+    let selectedZone = null;
+    let lastSnapshot = null;
+    let unmappedCount = 0;
     let ws = null;
     let reconnectTimer = null;
+
+    function prettyZone(z) {
+      return (z || "living_room")
+        .split("_")
+        .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ""))
+        .join(" ");
+    }
 
     function sendCmd(obj) {
       if (ws && ws.readyState === WebSocket.OPEN) {
@@ -388,8 +536,18 @@ INDEX_HTML = """<!DOCTYPE html>
       btn.addEventListener("click", () => sendCmd({ action: "label", label: btn.dataset.label }));
     });
     document.getElementById("recBtn").addEventListener("click", () => sendCmd({ action: "toggle_record" }));
-    document.getElementById("resetBaseBtn").addEventListener("click", () => sendCmd({ action: "reset_baseline" }));
-    document.getElementById("discoverBtn").addEventListener("click", () => sendCmd({ action: "discover" }));
+    document.getElementById("resetBaseBtn").addEventListener("click", () => {
+      sendCmd({ action: "reset_baseline", zone: selectedZone });
+    });
+    document.getElementById("resetAllBaseBtn").addEventListener("click", () => {
+      sendCmd({ action: "reset_baseline", zone: null });
+    });
+    document.getElementById("discoverBtn").addEventListener("click", () => {
+      sendCmd({ action: "discover", only_unmapped: unmappedCount > 0 });
+    });
+    document.getElementById("discoverAllBtn").addEventListener("click", () => {
+      sendCmd({ action: "discover", only_unmapped: false });
+    });
 
     function drawSpark(canvas, values, baseline, color) {
       const dpr = window.devicePixelRatio || 1;
@@ -416,7 +574,6 @@ INDEX_HTML = """<!DOCTYPE html>
       const plotH = cssH - padY * 2;
       const toY = (v) => padY + plotH - ((v - min) / span) * plotH;
 
-      // Baseline dashed reference line
       if (baseline != null) {
         const by = toY(baseline);
         ctx.save();
@@ -430,7 +587,6 @@ INDEX_HTML = """<!DOCTYPE html>
         ctx.restore();
       }
 
-      // Line + soft fill under curve
       ctx.beginPath();
       values.forEach((v, i) => {
         const x = padX + (i / (values.length - 1)) * plotW;
@@ -453,8 +609,102 @@ INDEX_HTML = """<!DOCTYPE html>
       ctx.fill();
     }
 
-    function getOrCreateCard(container, bulbName, isStanding) {
-      let entry = cardRegistry.get(bulbName);
+    function updateZoneStrip(zoneStates) {
+      const strip = document.getElementById("zoneStrip");
+      const zones = Object.keys(zoneStates || {});
+      if (zones.length <= 1) {
+        strip.style.display = "none";
+        return;
+      }
+      strip.style.display = "flex";
+      const seen = new Set();
+      zones.forEach((z) => {
+        seen.add(z);
+        const st = zoneStates[z];
+        let entry = zoneChipRegistry.get(z);
+        if (!entry) {
+          const btn = document.createElement("button");
+          btn.className = "zone-chip";
+          btn.innerHTML = `<span class="z-dot"></span><span class="z-label"></span><span class="z-score"></span>`;
+          btn.addEventListener("click", () => {
+            selectedZone = z;
+            if (lastSnapshot) applySnapshot(lastSnapshot);
+          });
+          strip.appendChild(btn);
+          entry = {
+            el: btn,
+            dot: btn.querySelector(".z-dot"),
+            label: btn.querySelector(".z-label"),
+            score: btn.querySelector(".z-score"),
+          };
+          zoneChipRegistry.set(z, entry);
+        }
+        entry.el.classList.toggle("selected", z === selectedZone);
+        entry.el.classList.toggle("occ", !!(st && st.occupied));
+        entry.dot.classList.toggle("occ", !!(st && st.occupied));
+        entry.label.textContent = prettyZone(z);
+        entry.score.textContent = st ? st.score.toFixed(1) : "0.0";
+      });
+
+      for (const [z, entry] of zoneChipRegistry.entries()) {
+        if (!seen.has(z)) {
+          entry.el.remove();
+          zoneChipRegistry.delete(z);
+        }
+      }
+    }
+
+    function updateNodeStrip(nodes) {
+      const strip = document.getElementById("nodeStrip");
+      if (!nodes || nodes.length === 0) {
+        strip.style.display = "none";
+        return;
+      }
+      strip.style.display = "grid";
+      const seen = new Set();
+      nodes.forEach((n) => {
+        seen.add(n.id);
+        let entry = nodePillRegistry.get(n.id);
+        if (!entry) {
+          const el = document.createElement("div");
+          el.className = "node-pill";
+          el.innerHTML = `
+            <div class="node-top">
+              <div class="node-name"><span class="node-dot"></span><span class="n-label"></span></div>
+              <span class="n-rssi"></span>
+            </div>
+            <div class="node-meta"></div>
+          `;
+          strip.appendChild(el);
+          entry = {
+            el,
+            dot: el.querySelector(".node-dot"),
+            label: el.querySelector(".n-label"),
+            rssi: el.querySelector(".n-rssi"),
+            meta: el.querySelector(".node-meta"),
+          };
+          nodePillRegistry.set(n.id, entry);
+        }
+        entry.el.classList.toggle("online", !!n.online);
+        entry.dot.classList.toggle("online", !!n.online);
+        entry.label.textContent = prettyZone(n.id);
+        entry.rssi.textContent = n.wifi_rssi != null ? `${n.wifi_rssi} dBm` : (n.online ? "LIVE" : "WAIT");
+        const ipPart = n.ip ? n.ip : "not seen";
+        entry.meta.textContent = n.online
+          ? `${ipPart} · ${n.frames_rx.toLocaleString()} rx`
+          : `waiting (${ipPart})`;
+      });
+
+      for (const [nid, entry] of nodePillRegistry.entries()) {
+        if (!seen.has(nid)) {
+          entry.el.remove();
+          nodePillRegistry.delete(nid);
+        }
+      }
+    }
+
+    function getOrCreateCard(container, rayKey, isStanding) {
+      let entry = cardRegistry.get(rayKey);
       if (entry && entry.container === container) {
         return entry;
       }
@@ -466,7 +716,10 @@ INDEX_HTML = """<!DOCTYPE html>
       el.innerHTML = `
         <div class="card-head">
           <div class="card-name"></div>
-          <div class="card-rloc"></div>
+          <div class="card-tags">
+            <div class="card-src" style="display:none"></div>
+            <div class="card-rloc"></div>
+          </div>
         </div>
         <div class="metrics">
           <div class="metric"><span>RSSI</span><strong class="v-med">-</strong></div>
@@ -481,6 +734,7 @@ INDEX_HTML = """<!DOCTYPE html>
         el,
         container,
         nameEl: el.querySelector(".card-name"),
+        srcEl: el.querySelector(".card-src"),
         rlocEl: el.querySelector(".card-rloc"),
         medEl: el.querySelector(".v-med"),
         deltaEl: el.querySelector(".v-delta"),
@@ -488,19 +742,27 @@ INDEX_HTML = """<!DOCTYPE html>
         rateEl: el.querySelector(".v-rate"),
         canvas: el.querySelector("canvas.spark"),
       };
-      cardRegistry.set(bulbName, entry);
+      cardRegistry.set(rayKey, entry);
       return entry;
     }
 
-    function updateCards(container, items, isStanding, activeSet) {
+    function updateCards(container, items, isStanding, activeSet, showSnifferBadge) {
       const seen = new Set();
       items.forEach((f) => {
-        seen.add(f.bulb_name);
-        const c = getOrCreateCard(container, f.bulb_name, isStanding);
-        const isActive = activeSet.has(f.bulb_name);
+        const key = f.ray_key || `${f.sniffer_id}:${f.bulb_name}`;
+        seen.add(key);
+        const c = getOrCreateCard(container, key, isStanding);
+        const isActive = activeSet.has(key) || activeSet.has(f.bulb_name);
         c.el.classList.toggle("triggered", isActive);
         c.nameEl.textContent = f.friendly_name;
         c.rlocEl.textContent = f.rloc16 || "unmapped";
+
+        if (showSnifferBadge) {
+          c.srcEl.style.display = "inline-block";
+          c.srcEl.textContent = f.sniffer_id;
+        } else {
+          c.srcEl.style.display = "none";
+        }
 
         c.medEl.textContent = f.median_rssi_1s == null ? "-" : f.median_rssi_1s.toFixed(1);
 
@@ -520,17 +782,25 @@ INDEX_HTML = """<!DOCTYPE html>
         drawSpark(c.canvas, f.recent_medians, f.baseline_ema, isStanding ? "#f0b429" : "#4da3ff");
       });
 
-      // Prune removed bulbs only if config changed (never during normal updates)
-      for (const [name, entry] of cardRegistry.entries()) {
-        if (entry.container === container && !seen.has(name)) {
+      for (const [key, entry] of cardRegistry.entries()) {
+        if (entry.container === container && !seen.has(key)) {
           entry.el.remove();
-          cardRegistry.delete(name);
+          cardRegistry.delete(key);
         }
       }
     }
 
     function applySnapshot(data) {
-      const st = data.state;
+      lastSnapshot = data;
+      const zoneStates = data.zone_states || (data.state ? { [data.state.zone]: data.state } : {});
+      const zoneNames = Object.keys(zoneStates);
+      if (!selectedZone || !zoneStates[selectedZone]) {
+        selectedZone = (data.state && data.state.zone) || zoneNames[0] || "living_room";
+      }
+
+      const st = zoneStates[selectedZone] || data.state;
+      document.getElementById("heroTitle").textContent = `${prettyZone(selectedZone)} RF Presence`;
+
       const baseText = st && st.baseline_frozen ? "Base frozen" : "Base adapting";
       document.getElementById("subtitle").textContent =
         `Ch ${data.channel} · Quiet ${st ? st.quiet_seconds : 0}s · ${baseText} · ${data.total_frames.toLocaleString()} frames`;
@@ -548,6 +818,9 @@ INDEX_HTML = """<!DOCTYPE html>
         badge.textContent = "EMPTY";
       }
 
+      updateZoneStrip(zoneStates);
+      updateNodeStrip(data.sniffer_nodes || []);
+
       document.querySelectorAll("#labelButtons button[data-label]").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.label === data.label);
       });
@@ -556,28 +829,44 @@ INDEX_HTML = """<!DOCTYPE html>
       recBtn.classList.toggle("rec-on", !!data.recording);
       recBtn.textContent = data.recording ? "● Stop Recording" : "Start Recording";
 
+      const allFeats = data.features || [];
+      const uniqueUnmapped = new Set(allFeats.filter((f) => !f.rloc16).map((f) => f.bulb_name));
+      unmappedCount = uniqueUnmapped.size;
+
       const discBtn = document.getElementById("discoverBtn");
       discBtn.disabled = !!data.discovering;
-      discBtn.textContent = data.discovering ? "Discovering" : "Discover RLOC16";
+      discBtn.textContent = data.discovering
+        ? "Discovering"
+        : (unmappedCount > 0 ? `Discover (${unmappedCount} new)` : "Discover RLOC16");
 
       const toast = document.getElementById("statusBanner");
       const msg = data.status_message || (data.recording && data.recording_path ? `Recording to ${data.recording_path}` : "");
       toast.textContent = msg;
       toast.classList.toggle("show", !!msg);
 
-      const feats = data.features || [];
+      const zoneKeyMap = data.zone_ray_keys || null;
+      let feats = allFeats;
+      if (zoneKeyMap && zoneKeyMap[selectedZone]) {
+        const allowed = new Set(zoneKeyMap[selectedZone]);
+        feats = allFeats.filter((f) => allowed.has(f.ray_key || `${f.sniffer_id}:${f.bulb_name}`));
+      }
+
+      const distinctSniffers = new Set(feats.map((f) => f.sniffer_id));
+      const showSnifferBadge = distinctSniffers.size > 1 || (feats.length > 0 && !distinctSniffers.has(selectedZone));
+
       const standing = feats.filter((f) => f.role === "standing");
       const ceiling = feats.filter((f) => f.role !== "standing");
       const activeSet = new Set((st && st.active_bulbs) || []);
 
+      document.getElementById("standingHead").style.display = standing.length ? "flex" : "none";
       document.getElementById("standingCount").textContent = `${standing.length} ray${standing.length === 1 ? "" : "s"}`;
       document.getElementById("ceilingCount").textContent = `${ceiling.length} ray${ceiling.length === 1 ? "" : "s"}`;
 
-      updateCards(document.getElementById("standingGrid"), standing, true, activeSet);
-      updateCards(document.getElementById("ceilingGrid"), ceiling, false, activeSet);
+      updateCards(document.getElementById("standingGrid"), standing, true, activeSet, showSnifferBadge);
+      updateCards(document.getElementById("ceilingGrid"), ceiling, false, activeSet, showSnifferBadge);
 
       document.getElementById("debugMeta").textContent =
-        `Sniffer: ${data.sniffer_label} | Label: ${data.label} | Active bulbs: ${Array.from(activeSet).join(", ") || "none"}`;
+        `Sniffer: ${data.sniffer_label} | Zone: ${selectedZone} | Label: ${data.label} | Active: ${Array.from(activeSet).join(", ") || "none"}`;
 
       const unk = Object.entries(data.unknown_rlocs || {})
         .sort((a, b) => b[1].count - a[1].count)
@@ -623,15 +912,15 @@ INDEX_HTML = """<!DOCTYPE html>
 
 
 class WebDashboardHub:
-    """Broadcasts live snapshots to connected WebSocket clients and handles UI commands."""
+    """Broadcasts live multi-zone snapshots to WebSocket clients and handles UI commands."""
 
     def __init__(
         self,
         *,
         on_label: Callable[[GroundTruthLabel], None],
         on_toggle_record: Callable[[], None],
-        on_reset_baseline: Callable[[], None],
-        on_discover: Callable[[], None] | None = None,
+        on_reset_baseline: Callable[..., None],
+        on_discover: Callable[..., None] | None = None,
         recordings_dir: str | Path = "recordings",
     ) -> None:
         self.on_label = on_label
@@ -642,6 +931,22 @@ class WebDashboardHub:
         self._clients: set[WebSocket] = set()
         self._latest_payload: str | None = None
         self.app = self._build_app()
+
+    def _call_reset_baseline(self, zone: str | None) -> None:
+        sig = inspect.signature(self.on_reset_baseline)
+        if len(sig.parameters) >= 1:
+            self.on_reset_baseline(zone)
+        else:
+            self.on_reset_baseline()
+
+    def _call_discover(self, only_unmapped: bool) -> None:
+        if self.on_discover is None:
+            return
+        sig = inspect.signature(self.on_discover)
+        if len(sig.parameters) >= 1:
+            self.on_discover(only_unmapped)
+        else:
+            self.on_discover()
 
     def _build_app(self) -> FastAPI:
         app = FastAPI(title="Thread RF Presence Engine")
@@ -654,6 +959,12 @@ class WebDashboardHub:
         async def health() -> dict[str, Any]:
             return {"status": "ok", "clients": len(self._clients)}
 
+        @app.get("/api/status")
+        async def api_status() -> dict[str, Any]:
+            if self._latest_payload is None:
+                return {"status": "starting"}
+            return json.loads(self._latest_payload)
+
         @app.get("/api/recordings")
         async def list_recordings() -> dict[str, Any]:
             if not self.recordings_dir.exists():
@@ -665,49 +976,59 @@ class WebDashboardHub:
             return {"recordings_dir": str(self.recordings_dir), "sessions": sessions}
 
         @app.get("/api/recordings/{session_id}/analyze")
-        async def analyze_recording(session_id: str) -> dict[str, Any]:
+        async def analyze_recording(session_id: str, zone: str | None = None) -> dict[str, Any]:
             if "/" in session_id or "\\" in session_id or ".." in session_id:
-                raise HTTPException(status_code=400, detail="Invalid session_id")
+                raise HTTPException(status_code=400, detail="Invalid session id")
             target = self.recordings_dir / session_id
-            if not (target / "features_1s.csv").exists():
+            if not target.is_dir():
                 raise HTTPException(status_code=404, detail="Session not found")
-            return analyze_session(target)
+            return analyze_session(target, zone=zone)
 
-        @app.get("/api/recordings/{session_id}/features", response_class=PlainTextResponse)
-        async def get_recording_features(session_id: str) -> str:
+        @app.get("/api/recordings/{session_id}/{filename}", response_class=PlainTextResponse)
+        async def read_recording_file(session_id: str, filename: str) -> str:
+            if filename not in (
+                "features_1s.csv",
+                "raw_frames.csv",
+                "labels.jsonl",
+                "metadata.json",
+            ):
+                raise HTTPException(status_code=400, detail="Unsupported file")
             if "/" in session_id or "\\" in session_id or ".." in session_id:
-                raise HTTPException(status_code=400, detail="Invalid session_id")
-            target = self.recordings_dir / session_id / "features_1s.csv"
-            if not target.exists():
-                raise HTTPException(status_code=404, detail="features_1s.csv not found")
+                raise HTTPException(status_code=400, detail="Invalid session id")
+            target = self.recordings_dir / session_id / filename
+            if not target.is_file():
+                raise HTTPException(status_code=404, detail="File not found")
             return target.read_text(encoding="utf-8")
 
         @app.websocket("/ws")
-        async def ws_endpoint(ws: WebSocket) -> None:
-            await ws.accept()
-            self._clients.add(ws)
-            if self._latest_payload is not None:
-                await ws.send_text(self._latest_payload)
+        async def ws_endpoint(websocket: WebSocket) -> None:
+            await websocket.accept()
+            self._clients.add(websocket)
             try:
+                if self._latest_payload is not None:
+                    await websocket.send_text(self._latest_payload)
                 while True:
-                    msg = await ws.receive_text()
+                    raw = await websocket.receive_text()
                     try:
-                        cmd = json.loads(msg)
+                        cmd = json.loads(raw)
                     except json.JSONDecodeError:
                         continue
                     action = cmd.get("action")
-                    if action == "label" and cmd.get("label") in VALID_LABELS:
-                        self.on_label(cmd["label"])
+                    if action == "label":
+                        lbl = cmd.get("label")
+                        if lbl in VALID_LABELS:
+                            self.on_label(lbl)
                     elif action == "toggle_record":
                         self.on_toggle_record()
                     elif action == "reset_baseline":
-                        self.on_reset_baseline()
-                    elif action == "discover" and self.on_discover is not None:
-                        self.on_discover()
+                        zone_arg = cmd.get("zone")
+                        self._call_reset_baseline(str(zone_arg) if zone_arg else None)
+                    elif action == "discover":
+                        self._call_discover(bool(cmd.get("only_unmapped", False)))
             except WebSocketDisconnect:
                 pass
             finally:
-                self._clients.discard(ws)
+                self._clients.discard(websocket)
 
         return app
 
@@ -725,12 +1046,23 @@ class WebDashboardHub:
         unknown_rlocs: dict[str, dict[str, float | int]],
         discovering: bool = False,
         status_message: str = "",
+        zone_states: dict[str, PresenceState] | None = None,
+        zone_ray_keys: dict[str, list[str]] | None = None,
+        sniffer_nodes: list[SnifferNodeStatus] | None = None,
     ) -> None:
+        effective_zones = (
+            {z: asdict(st) for z, st in zone_states.items()}
+            if zone_states
+            else ({state.zone: asdict(state)} if state is not None else {})
+        )
         payload = json.dumps(
             {
                 "channel": channel,
                 "sniffer_label": sniffer_label,
                 "state": asdict(state) if state is not None else None,
+                "zone_states": effective_zones,
+                "zone_ray_keys": zone_ray_keys,
+                "sniffer_nodes": [asdict(n) for n in (sniffer_nodes or [])],
                 "features": [asdict(f) for f in features],
                 "label": label,
                 "recording": recording,
@@ -746,14 +1078,13 @@ class WebDashboardHub:
             return
         dead: list[WebSocket] = []
         await asyncio.gather(
-            *(self._send_safe(ws, payload, dead) for ws in list(self._clients)),
+            *(self._safe_send(ws, payload, dead) for ws in list(self._clients)),
             return_exceptions=True,
         )
         for ws in dead:
             self._clients.discard(ws)
 
-    @staticmethod
-    async def _send_safe(ws: WebSocket, payload: str, dead: list[WebSocket]) -> None:
+    async def _safe_send(self, ws: WebSocket, payload: str, dead: list[WebSocket]) -> None:
         try:
             await ws.send_text(payload)
         except Exception:

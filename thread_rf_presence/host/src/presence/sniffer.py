@@ -1,4 +1,4 @@
-"""Sniffer sources: USB serial JSONL ingest and deterministic simulator."""
+"""Sniffer sources: USB serial JSONL ingest, multi-node wireless UDP, and simulator."""
 
 from __future__ import annotations
 
@@ -13,7 +13,13 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from .config import resolve_serial_device
-from .models import BulbConfig, RawFrame, normalize_hex_addr
+from .models import (
+    BulbConfig,
+    RawFrame,
+    SnifferNodeConfig,
+    SnifferNodeStatus,
+    normalize_hex_addr,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -23,10 +29,12 @@ def parse_sniffer_jsonl(
     sniffer_id: str,
     host_ts: float | None = None,
 ) -> tuple[RawFrame | None, dict[str, Any] | None]:
-    """Parse one JSONL line from the XIAO ESP32-C6 sniffer.
+    """Parse one JSONL line from a XIAO ESP32-C6 sniffer.
 
     Returns (RawFrame, None) for packet lines, (None, event_dict) for control/status
-    events (e.g. {"event":"ready",...}), or (None, None) for non-JSON boot/log noise.
+    events (e.g. {"event":"status",...}), or (None, None) for non-JSON boot/log noise.
+    Uses the packet's explicit "id" field when present (firmware v0.3.0+), falling back
+    to `sniffer_id` for legacy v0.2.x sniffers.
     """
     text = line.strip()
     if not text or not text.startswith("{"):
@@ -39,6 +47,13 @@ def parse_sniffer_jsonl(
     if not isinstance(payload, dict):
         return None, None
 
+    explicit_id = payload.get("id") or payload.get("sniffer_id")
+    resolved_id = (
+        str(explicit_id).strip().lower()
+        if isinstance(explicit_id, str) and explicit_id.strip()
+        else sniffer_id
+    )
+
     if "event" in payload:
         return None, payload
 
@@ -47,7 +62,7 @@ def parse_sniffer_jsonl(
         if src is None:
             return None, None
         frame = RawFrame(
-            sniffer_id=sniffer_id,
+            sniffer_id=resolved_id,
             host_ts=time.time() if host_ts is None else host_ts,
             device_ts_us=int(payload["ts"]),
             src=src,
@@ -89,6 +104,8 @@ class SerialSnifferSource:
         self.events: list[dict[str, Any]] = []
         self.connected: bool = False
         self.dropped_host_frames: int = 0
+        self._frames_rx: int = 0
+        self._last_seen_ts: float | None = None
 
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -139,7 +156,28 @@ class SerialSnifferSource:
     async def request_status(self) -> None:
         await asyncio.to_thread(self._send_command_sync, "STATUS")
 
+    def get_node_statuses(
+        self, now: float | None = None, *, online_timeout_s: float = 30.0
+    ) -> list[SnifferNodeStatus]:
+        now_ts = time.time() if now is None else now
+        online = self.connected and (
+            self._last_seen_ts is None or (now_ts - self._last_seen_ts) <= online_timeout_s
+        )
+        return [
+            SnifferNodeStatus(
+                id=self.sniffer_id,
+                zone=self.sniffer_id,
+                ip=self.resolved_device,
+                last_seen_ts=self._last_seen_ts,
+                frames_rx=self._frames_rx,
+                channel=self.channel,
+                online=online,
+            )
+        ]
+
     def _enqueue_frame(self, frame: RawFrame) -> None:
+        self._frames_rx += 1
+        self._last_seen_ts = frame.host_ts
         try:
             self._queue.put_nowait(frame)
         except asyncio.QueueFull:
@@ -207,7 +245,13 @@ class _UdpProtocol(asyncio.DatagramProtocol):
 
 
 class UdpSnifferSource:
-    """Async UDP JSONL receiver for wireless batched-Wi-Fi XIAO ESP32-C6 sniffers."""
+    """Async multi-node UDP JSONL receiver for wireless XIAO ESP32-C6 sniffers.
+
+    Accepts concurrent batched JSONL datagrams from multiple XIAO ESP32-C6 nodes
+    on a single UDP port (5515). Nodes running firmware v0.3.0+ tag every line with
+    `"id":"<node>"`; legacy v0.2.x nodes without `"id"` resolve via configured IP map
+    or fall back to `sniffer_id` (e.g. `living_room`).
+    """
 
     def __init__(
         self,
@@ -215,9 +259,10 @@ class UdpSnifferSource:
         bind_host: str = "0.0.0.0",
         port: int = 5515,
         channel: int = 15,
-        queue_size: int = 4096,
+        queue_size: int = 8192,
+        sniffer_nodes: list[SnifferNodeConfig] | None = None,
     ) -> None:
-        self.sniffer_id = sniffer_id
+        self.sniffer_id = sniffer_id.strip().lower()
         self.bind_host = bind_host
         self.port = port
         self.channel = channel
@@ -230,10 +275,56 @@ class UdpSnifferSource:
         self.dropped_host_frames: int = 0
         self.events: list[dict[str, Any]] = []
 
+        self._ip_to_id: dict[str, str] = {}
+        self._nodes: dict[str, SnifferNodeStatus] = {}
+        for node in sniffer_nodes or []:
+            nid = node.id.strip().lower()
+            self._nodes[nid] = SnifferNodeStatus(id=nid, zone=node.zone.strip().lower(), ip=node.ip)
+            if node.ip:
+                self._ip_to_id[node.ip] = nid
+        if self.sniffer_id not in self._nodes:
+            self._nodes[self.sniffer_id] = SnifferNodeStatus(
+                id=self.sniffer_id,
+                zone=self.sniffer_id,
+            )
+
     @property
     def resolved_device(self) -> str:
-        peer = f" (peer {self.last_peer[0]})" if self.last_peer else ""
-        return f"udp://{self.bind_host}:{self.port}{peer}"
+        online = sum(1 for n in self.get_node_statuses() if n.online)
+        return f"udp://{self.bind_host}:{self.port} ({online}/{len(self._nodes)} nodes online)"
+
+    def _ensure_node(self, node_id: str, peer_ip: str | None) -> SnifferNodeStatus:
+        nid = node_id.strip().lower()
+        st = self._nodes.get(nid)
+        if st is None:
+            st = SnifferNodeStatus(id=nid, zone=nid, ip=peer_ip)
+            self._nodes[nid] = st
+        elif peer_ip:
+            st.ip = peer_ip
+        return st
+
+    def get_node_statuses(
+        self, now: float | None = None, *, online_timeout_s: float = 30.0
+    ) -> list[SnifferNodeStatus]:
+        now_ts = time.time() if now is None else now
+        out: list[SnifferNodeStatus] = []
+        for st in self._nodes.values():
+            online = st.last_seen_ts is not None and (now_ts - st.last_seen_ts) <= online_timeout_s
+            out.append(
+                SnifferNodeStatus(
+                    id=st.id,
+                    zone=st.zone,
+                    ip=st.ip,
+                    last_seen_ts=st.last_seen_ts,
+                    frames_rx=st.frames_rx,
+                    udp_packets=st.udp_packets,
+                    wifi_rssi=st.wifi_rssi,
+                    channel=st.channel,
+                    dropped=st.dropped,
+                    online=online,
+                )
+            )
+        return out
 
     async def start(self) -> None:
         loop = asyncio.get_running_loop()
@@ -255,18 +346,39 @@ class UdpSnifferSource:
         self.last_peer = addr
         self.udp_packets += 1
         now = time.time()
+        peer_ip = addr[0]
+        fallback_id = self._ip_to_id.get(peer_ip, self.sniffer_id)
         text = data.decode("utf-8", errors="ignore")
+        touched_nodes: set[str] = set()
+
         for raw_line in text.splitlines():
-            frame, event = parse_sniffer_jsonl(raw_line, self.sniffer_id, host_ts=now)
+            frame, event = parse_sniffer_jsonl(raw_line, fallback_id, host_ts=now)
             if event is not None:
+                ev_id = str(event.get("id") or fallback_id).strip().lower()
+                st = self._ensure_node(ev_id, peer_ip)
+                st.last_seen_ts = now
+                if "wifi_rssi" in event and event["wifi_rssi"] is not None:
+                    st.wifi_rssi = int(event["wifi_rssi"])
+                if "ch" in event and event["ch"] is not None:
+                    st.channel = int(event["ch"])
+                if "dropped" in event and event["dropped"] is not None:
+                    st.dropped = int(event["dropped"])
+                touched_nodes.add(ev_id)
                 self.events.append(event)
                 if len(self.events) > 64:
                     self.events.pop(0)
             elif frame is not None:
+                st = self._ensure_node(frame.sniffer_id, peer_ip)
+                st.last_seen_ts = now
+                st.frames_rx += 1
+                touched_nodes.add(frame.sniffer_id)
                 try:
                     self._queue.put_nowait(frame)
                 except asyncio.QueueFull:
                     self.dropped_host_frames += 1
+
+        for nid in touched_nodes:
+            self._nodes[nid].udp_packets += 1
 
     async def set_channel(self, channel: int) -> None:
         self.channel = channel
@@ -291,11 +403,7 @@ class UdpSnifferSource:
 
 
 class SimulatedSnifferSource:
-    """Synthetic sniffer stream for offline UI dry-runs and automated tests.
-
-    Cycles through empty -> bunny blip -> walking -> sitting -> empty phases
-    so you can validate the full pipeline without attached hardware.
-    """
+    """Synthetic sniffer stream for offline UI dry-runs and automated tests."""
 
     def __init__(
         self,
@@ -304,6 +412,7 @@ class SimulatedSnifferSource:
         *,
         rate_hz_per_bulb: float = 2.0,
         seed: int = 42,
+        sniffer_nodes: list[SnifferNodeConfig] | None = None,
     ) -> None:
         self.sniffer_id = sniffer_id
         self.bulbs = bulbs
@@ -313,6 +422,25 @@ class SimulatedSnifferSource:
         self._start_ts = 0.0
         self.channel = 15
         self.connected = True
+        self._sniffer_nodes = sniffer_nodes or [SnifferNodeConfig(id=sniffer_id, zone=sniffer_id)]
+
+    def get_node_statuses(
+        self, now: float | None = None, *, online_timeout_s: float = 30.0
+    ) -> list[SnifferNodeStatus]:
+        _ = online_timeout_s
+        now_ts = time.time() if now is None else now
+        return [
+            SnifferNodeStatus(
+                id=n.id,
+                zone=n.zone,
+                ip="127.0.0.1",
+                last_seen_ts=now_ts,
+                channel=self.channel,
+                wifi_rssi=-55,
+                online=self._running,
+            )
+            for n in self._sniffer_nodes
+        ]
 
     async def start(self) -> None:
         self._running = True
@@ -327,7 +455,7 @@ class SimulatedSnifferSource:
     async def frames(self) -> AsyncIterator[RawFrame]:
         base_rssi: dict[str, float] = {}
         for idx, b in enumerate(self.bulbs):
-            base_rssi[b.name] = -52.0 - idx * 3.0
+            base_rssi[b.name] = -52.0 - (idx % 6) * 3.0
 
         spacing = 1.0 / max(1.0, self.rate_hz_per_bulb * max(1, len(self.bulbs)))
         idx = 0
@@ -337,12 +465,6 @@ class SimulatedSnifferSource:
             now = time.time()
             elapsed = (now - self._start_ts) % 120.0
 
-            # Deterministic demo scenario cycle:
-            # 0-30s: empty quiet baseline
-            # 30-45s: single-ray bunny blip (only bulb 0 jitters slightly)
-            # 45-70s: human walking (high variance across multiple rays)
-            # 70-100s: human sitting (standing lamp + 1 ceiling ray static shadow)
-            # 100-120s: empty again
             rssi = base_rssi[bulb.name] + self._rng.gauss(0.0, 0.5)
             if 30.0 <= elapsed < 45.0 and idx % len(self.bulbs) == 1:
                 rssi += self._rng.gauss(0.0, 1.4)
@@ -355,8 +477,13 @@ class SimulatedSnifferSource:
                     rssi -= 3.2
 
             src = bulb.rloc16 or f"0x{0x3000 + idx:04x}"
+            # Emit from matching zone sniffer if present, else primary sniffer
+            sid = next(
+                (n.id for n in self._sniffer_nodes if n.zone == bulb.zone),
+                self.sniffer_id,
+            )
             yield RawFrame(
-                sniffer_id=self.sniffer_id,
+                sniffer_id=sid,
                 host_ts=now,
                 device_ts_us=int((now - self._start_ts) * 1_000_000),
                 src=src,

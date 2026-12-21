@@ -89,6 +89,7 @@ class SessionRecorder:
         meta = {
             "started_at_utc": datetime.now(UTC).isoformat(),
             "sniffer_id": self.config.sniffer.id,
+            "sniffers": [{"id": s.id, "zone": s.zone, "ip": s.ip} for s in self.config.sniffers],
             "channel": self.config.sniffer.channel,
             "antenna": self.config.sniffer.antenna,
             "ping_interval_ms": self.config.pinger.interval_ms,
@@ -97,6 +98,8 @@ class SessionRecorder:
                 {
                     "name": b.name,
                     "friendly_name": b.friendly_name,
+                    "zone": b.zone,
+                    "extra_zones": b.extra_zones,
                     "role": b.role,
                     "ipv6": b.ipv6,
                     "rloc16": b.rloc16,
@@ -145,14 +148,27 @@ class SessionRecorder:
             self._raw_fh.flush()
 
     def write_features(self, features: list[RayFeatures], state: PresenceState) -> None:
+        self.write_multi_zone_features(features, {state.zone: state}, default_state=state)
+
+    def write_multi_zone_features(
+        self,
+        features: list[RayFeatures],
+        zone_states: dict[str, PresenceState],
+        *,
+        default_state: PresenceState | None = None,
+    ) -> None:
         if not self.active or self._feat_writer is None:
             return
+        fallback = default_state or next(iter(zone_states.values()), None)
         for f in features:
+            st = zone_states.get(f.zone) or fallback
+            if st is None:
+                continue
             self._feat_writer.writerow(
                 [
                     f"{f.timestamp:.3f}",
                     f.sniffer_id,
-                    state.zone,
+                    st.zone,
                     f.bulb_name,
                     f.role,
                     f.rloc16 or "",
@@ -164,9 +180,9 @@ class SessionRecorder:
                     "" if f.baseline_ema is None else f"{f.baseline_ema:.2f}",
                     "" if f.baseline_delta is None else f"{f.baseline_delta:.2f}",
                     int(f.baseline_frozen),
-                    f"{state.score:.3f}",
-                    int(state.occupied),
-                    state.state,
+                    f"{st.score:.3f}",
+                    int(st.occupied),
+                    st.state,
                     self.current_label,
                 ]
             )
@@ -191,8 +207,8 @@ class SessionRecorder:
         self._feat_writer = None
 
 
-def analyze_session(session_dir: str | Path) -> dict[str, Any]:
-    """Summarize a recorded feasibility session across ground-truth labels and bulbs."""
+def analyze_session(session_dir: str | Path, *, zone: str | None = None) -> dict[str, Any]:
+    """Summarize a recorded feasibility session across ground-truth labels and rays."""
     path = Path(session_dir)
     feat_csv = path / "features_1s.csv"
     if not feat_csv.exists():
@@ -202,20 +218,40 @@ def analyze_session(session_dir: str | Path) -> dict[str, Any]:
         lambda: defaultdict(list)
     )
     by_label_ticks: dict[str, dict[str, tuple[float, bool]]] = defaultdict(dict)
+    seen_sniffers: set[str] = set()
+    seen_zones: set[str] = set()
 
     with feat_csv.open("r", encoding="utf-8", newline="") as fh:
-        reader = csv.DictReader(fh)
-        for row in reader:
-            label = row.get("label") or "unlabeled"
-            bulb = row["bulb_name"]
-            by_label_bulb[label][bulb].append(row)
-            ts = row["timestamp"]
-            by_label_ticks[label][ts] = (
-                float(row["living_room_score"]),
-                row["occupied"] == "1",
-            )
+        rows_all = list(csv.DictReader(fh))
 
-    summary: dict[str, Any] = {"session_dir": str(path), "labels": {}}
+    for row in rows_all:
+        seen_sniffers.add(row.get("sniffer_id") or "")
+        seen_zones.add(row.get("zone") or "")
+
+    multi_sniffer = len({s for s in seen_sniffers if s}) > 1
+    for row in rows_all:
+        row_zone = row.get("zone") or ""
+        if zone is not None and row_zone != zone:
+            continue
+        label = row.get("label") or "unlabeled"
+        bulb = f"{row['sniffer_id']}:{row['bulb_name']}" if multi_sniffer else row["bulb_name"]
+        by_label_bulb[label][bulb].append(row)
+        ts = (
+            f"{row_zone}:{row['timestamp']}"
+            if zone is None and len(seen_zones) > 1
+            else row["timestamp"]
+        )
+        by_label_ticks[label][ts] = (
+            float(row["living_room_score"]),
+            row["occupied"] == "1",
+        )
+
+    summary: dict[str, Any] = {
+        "session_dir": str(path),
+        "zones": sorted(z for z in seen_zones if z),
+        "sniffers": sorted(s for s in seen_sniffers if s),
+        "labels": {},
+    }
     for label, bulb_map in sorted(by_label_bulb.items()):
         ticks = by_label_ticks[label]
         occ_count = sum(1 for _, occ in ticks.values() if occ)

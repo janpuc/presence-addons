@@ -16,6 +16,7 @@ from .models import (
     PingerConfig,
     RecordingConfig,
     SnifferConfig,
+    SnifferNodeConfig,
     ThreadConfig,
     normalize_hex_addr,
 )
@@ -45,7 +46,6 @@ def auto_detect_serial_device() -> str | None:
 
         for port in list_ports.comports():
             if port.vid == ESPRESSIF_USB_VID and port.pid == ESPRESSIF_USB_JTAG_PID:
-                # Map back to /dev/serial/by-id if a symlink points to this tty
                 real_dev = os.path.realpath(port.device)
                 if os.path.isdir(by_id_dir):
                     for link in sorted(glob.glob(os.path.join(by_id_dir, "*"))):
@@ -73,6 +73,16 @@ def resolve_serial_device(configured: str) -> str:
     return detected
 
 
+def _parse_extra_zones(raw_val: Any) -> list[str]:
+    if not raw_val:
+        return []
+    if isinstance(raw_val, str):
+        return [z.strip().lower() for z in raw_val.split(",") if z.strip()]
+    if isinstance(raw_val, list):
+        return [str(z).strip().lower() for z in raw_val if str(z).strip()]
+    return []
+
+
 def load_config(path: str | Path) -> AppConfig:
     """Load and validate an AppConfig from YAML."""
     cfg_path = Path(path)
@@ -83,6 +93,7 @@ def load_config(path: str | Path) -> AppConfig:
         raw: dict[str, Any] = yaml.safe_load(fh) or {}
 
     sniffer_raw = raw.get("sniffer") or {}
+    sniffers_raw = raw.get("sniffers") or []
     thread_raw = raw.get("thread") or {}
     pinger_raw = raw.get("pinger") or {}
     detector_raw = raw.get("detector") or {}
@@ -94,7 +105,7 @@ def load_config(path: str | Path) -> AppConfig:
         raise ValueError(f"Invalid sniffer.mode {sniffer_mode!r}; must be 'serial' or 'udp'")
 
     sniffer = SnifferConfig(
-        id=str(sniffer_raw.get("id", "living_room_usb_1")),
+        id=str(sniffer_raw.get("id", "living_room")),
         mode=sniffer_mode,  # type: ignore[arg-type]
         serial_device=str(sniffer_raw.get("serial_device", "auto")),
         baudrate=int(sniffer_raw.get("baudrate", 115200)),
@@ -147,6 +158,13 @@ def load_config(path: str | Path) -> AppConfig:
         output_dir=str(recording_raw.get("output_dir", "recordings")),
     )
 
+    sniffers: list[SnifferNodeConfig] = []
+    for item in sniffers_raw:
+        sid = str(item["id"]).strip().lower()
+        szone = str(item.get("zone") or sid).strip().lower()
+        sip = str(item["ip"]).strip() if item.get("ip") else None
+        sniffers.append(SnifferNodeConfig(id=sid, zone=szone, ip=sip))
+
     bulbs: list[BulbConfig] = []
     for item in bulbs_raw:
         role = item.get("role", "ceiling")
@@ -157,7 +175,8 @@ def load_config(path: str | Path) -> AppConfig:
                 name=str(item["name"]),
                 ipv6=str(item["ipv6"]),
                 role=role,
-                zone=str(item.get("zone", detector.zone)),
+                zone=str(item.get("zone", detector.zone)).strip().lower(),
+                extra_zones=_parse_extra_zones(item.get("extra_zones")),
                 friendly_name=str(item.get("friendly_name", item["name"])),
                 model=str(item.get("model", "")),
                 matter_node_id=item.get("matter_node_id"),
@@ -168,6 +187,7 @@ def load_config(path: str | Path) -> AppConfig:
 
     return AppConfig(
         sniffer=sniffer,
+        sniffers=sniffers,
         thread=thread,
         pinger=pinger,
         detector=detector,
@@ -222,25 +242,33 @@ def save_config(cfg: AppConfig, path: str | Path) -> None:
         "recording": {
             "output_dir": cfg.recording.output_dir,
         },
-        "bulbs": [
-            {
-                k: v
-                for k, v in {
-                    "name": b.name,
-                    "friendly_name": b.friendly_name,
-                    "zone": b.zone,
-                    "role": b.role,
-                    "model": b.model or None,
-                    "matter_node_id": b.matter_node_id,
-                    "ipv6": b.ipv6,
-                    "rloc16": b.rloc16,
-                    "ext_mac": b.ext_mac,
-                }.items()
-                if v is not None or k == "rloc16"
-            }
-            for b in cfg.bulbs
-        ],
     }
+
+    if cfg.sniffers:
+        data["sniffers"] = [
+            {k: v for k, v in {"id": s.id, "zone": s.zone, "ip": s.ip}.items() if v is not None}
+            for s in cfg.sniffers
+        ]
+
+    data["bulbs"] = [
+        {
+            k: v
+            for k, v in {
+                "name": b.name,
+                "friendly_name": b.friendly_name,
+                "zone": b.zone,
+                "extra_zones": b.extra_zones or None,
+                "role": b.role,
+                "model": b.model or None,
+                "matter_node_id": b.matter_node_id,
+                "ipv6": b.ipv6,
+                "rloc16": b.rloc16,
+                "ext_mac": b.ext_mac,
+            }.items()
+            if v is not None or k == "rloc16"
+        }
+        for b in cfg.bulbs
+    ]
 
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)

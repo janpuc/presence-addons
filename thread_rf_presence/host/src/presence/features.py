@@ -1,4 +1,4 @@
-"""Sliding-window RF feature extraction and adaptive baseline tracking."""
+"""Sliding-window RF feature extraction and adaptive baseline tracking across multiple sniffers."""
 
 from __future__ import annotations
 
@@ -7,7 +7,14 @@ import statistics
 from collections import deque
 from dataclasses import dataclass, field
 
-from .models import BulbConfig, DetectorConfig, RawFrame, RayFeatures, normalize_hex_addr
+from .models import (
+    BulbConfig,
+    DetectorConfig,
+    RawFrame,
+    RayFeatures,
+    SnifferNodeConfig,
+    normalize_hex_addr,
+)
 
 
 def _normalize_ext_mac(ext_mac: str | None) -> str | None:
@@ -26,6 +33,7 @@ def _normalize_ext_mac(ext_mac: str | None) -> str | None:
 
 @dataclass
 class _RayBuffer:
+    sniffer_id: str
     bulb: BulbConfig
     samples: deque[tuple[float, int]] = field(default_factory=deque)
     recent_medians: deque[float] = field(default_factory=lambda: deque(maxlen=30))
@@ -37,18 +45,40 @@ class _RayBuffer:
 
 
 class SlidingWindowFeatureExtractor:
-    """Computes per-ray 1s median RSSI, 3s variance/std, 5s smoothed shadow delta, and baseline."""
+    """Computes per-(sniffer_id, bulb_name) median RSSI, variance, shadow delta, and baseline."""
 
     def __init__(
         self,
         sniffer_id: str,
         bulbs: list[BulbConfig],
         config: DetectorConfig,
+        sniffers: list[SnifferNodeConfig] | None = None,
     ) -> None:
-        self.sniffer_id = sniffer_id
+        self.sniffer_id = sniffer_id.strip().lower()
         self.config = config
         self.bulbs = list(bulbs)
-        self._buffers: dict[str, _RayBuffer] = {b.name: _RayBuffer(bulb=b) for b in bulbs}
+        self._bulbs_by_name: dict[str, BulbConfig] = {b.name: b for b in self.bulbs}
+        self._sniffer_zones: dict[str, str] = {}
+        for s in sniffers or []:
+            self._sniffer_zones[s.id.strip().lower()] = s.zone.strip().lower()
+        if self.sniffer_id not in self._sniffer_zones:
+            self._sniffer_zones[self.sniffer_id] = config.zone.strip().lower()
+
+        self._buffers: dict[tuple[str, str], _RayBuffer] = {}
+        # Pre-register local and explicitly cross-linked rays so UI cards exist immediately
+        if sniffers:
+            for s in sniffers:
+                sid = s.id.strip().lower()
+                sz = s.zone.strip().lower()
+                for b in self.bulbs:
+                    if b.zone == sz or sz in b.extra_zones:
+                        self._buffers[(sid, b.name)] = _RayBuffer(sniffer_id=sid, bulb=b)
+        else:
+            for b in self.bulbs:
+                self._buffers[(self.sniffer_id, b.name)] = _RayBuffer(
+                    sniffer_id=self.sniffer_id, bulb=b
+                )
+
         self._rloc_to_bulb: dict[str, str] = {}
         self._ext_to_bulb: dict[str, str] = {}
         self.unknown_rlocs: dict[str, dict[str, float | int]] = {}
@@ -97,7 +127,15 @@ class SlidingWindowFeatureExtractor:
             return
 
         self.mapped_frames += 1
-        buf = self._buffers[bulb_name]
+        sid = frame.sniffer_id.strip().lower()
+        if sid not in self._sniffer_zones:
+            self._sniffer_zones[sid] = sid
+        key = (sid, bulb_name)
+        buf = self._buffers.get(key)
+        if buf is None:
+            buf = _RayBuffer(sniffer_id=sid, bulb=self._bulbs_by_name[bulb_name])
+            self._buffers[key] = buf
+
         buf.samples.append((frame.host_ts, frame.rssi))
         buf.last_rssi = frame.rssi
 
@@ -110,20 +148,41 @@ class SlidingWindowFeatureExtractor:
         while buf.samples and buf.samples[0][0] < cutoff:
             buf.samples.popleft()
 
-    def reset_baselines(self) -> None:
+    def reset_baselines(self, zone: str | None = None) -> None:
         for buf in self._buffers.values():
+            if zone is not None:
+                sz = self._sniffer_zones.get(buf.sniffer_id, buf.sniffer_id)
+                if buf.bulb.zone != zone and sz != zone and zone not in buf.bulb.extra_zones:
+                    continue
             buf.baseline_ema = None
             buf.baseline_std_ema = 0.6
             buf.baseline_seed_samples.clear()
             buf.baseline_seed_stds.clear()
 
-    def snapshot(self, now: float, *, room_quiet: bool) -> list[RayFeatures]:
-        """Compute current sliding-window features across all configured bulbs.
+    def _is_ray_quiet_for_baseline(
+        self,
+        sniffer_id: str,
+        bulb: BulbConfig,
+        room_quiet: bool | dict[str, bool],
+    ) -> bool:
+        if isinstance(room_quiet, bool):
+            return room_quiet
+        sz = self._sniffer_zones.get(sniffer_id, sniffer_id)
+        if sz == bulb.zone:
+            return bool(room_quiet.get(bulb.zone, False))
+        # Cross-room ray: adapt baseline only when both endpoint zones are quiet
+        zones_to_check = [z for z in (sz, bulb.zone) if z in room_quiet]
+        if not zones_to_check:
+            return False
+        return all(room_quiet[z] for z in zones_to_check)
 
-        `room_quiet` must be True ONLY when the room has been confirmed quiet for
-        at least `baseline_quiet_s` (60s+) so static sitting shadows never drift
-        into the baseline EMA.
-        """
+    def snapshot(
+        self,
+        now: float,
+        *,
+        room_quiet: bool | dict[str, bool],
+    ) -> list[RayFeatures]:
+        """Compute current sliding-window features across all active/configured rays."""
         win_med = self.config.window_median_s
         win_var = self.config.window_variance_s
         win_shadow = self.config.window_shadow_s
@@ -132,8 +191,8 @@ class SlidingWindowFeatureExtractor:
         alpha = self.config.baseline_ema_alpha
 
         results: list[RayFeatures] = []
-        for bulb in self.bulbs:
-            buf = self._buffers[bulb.name]
+        for (sid, _bname), buf in self._buffers.items():
+            bulb = buf.bulb
             prune_before = now - max_win - 1.0
             while buf.samples and buf.samples[0][0] < prune_before:
                 buf.samples.popleft()
@@ -143,8 +202,6 @@ class SlidingWindowFeatureExtractor:
             s5 = [rssi for ts, rssi in buf.samples if ts >= now - win_shadow]
 
             median_1s = float(statistics.median(s1)) if s1 else None
-            # 5s trimmed/mean RSSI resolves sub-dB static sitting shadows cleanly without
-            # integer-dB quantization jitter
             if len(s5) >= 3:
                 s5_sorted = sorted(s5)
                 shadow_rssi = float(statistics.mean(s5_sorted[1:-1]))
@@ -162,8 +219,7 @@ class SlidingWindowFeatureExtractor:
 
             pkt_rate = len(s3) / win_var if win_var > 0 else 0.0
 
-            # Seed baseline from initial calm samples (sub-dB mean), then update ONLY when
-            # the room is confirmed quiet for 60s+
+            ray_quiet = self._is_ray_quiet_for_baseline(sid, bulb, room_quiet)
             baseline_frozen = True
             if median_1s is not None and shadow_rssi is not None:
                 buf.recent_medians.append(median_1s)
@@ -178,7 +234,7 @@ class SlidingWindowFeatureExtractor:
                                 0.35, float(statistics.mean(buf.baseline_seed_stds))
                             )
                             baseline_frozen = False
-                elif room_quiet and ray_calm:
+                elif ray_quiet and ray_calm:
                     buf.baseline_ema = (1.0 - alpha) * buf.baseline_ema + alpha * shadow_rssi
                     buf.baseline_std_ema = max(
                         0.35, (1.0 - alpha) * buf.baseline_std_ema + alpha * std_3s
@@ -193,7 +249,7 @@ class SlidingWindowFeatureExtractor:
 
             results.append(
                 RayFeatures(
-                    sniffer_id=self.sniffer_id,
+                    sniffer_id=sid,
                     bulb_name=bulb.name,
                     friendly_name=bulb.friendly_name,
                     role=bulb.role,
@@ -211,6 +267,7 @@ class SlidingWindowFeatureExtractor:
                     sample_count_1s=len(s1),
                     sample_count_3s=len(s3),
                     recent_medians=list(buf.recent_medians),
+                    zone=bulb.zone,
                 )
             )
 

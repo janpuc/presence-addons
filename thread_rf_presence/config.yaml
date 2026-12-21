@@ -1,7 +1,7 @@
 name: "Thread RF Presence Engine"
-version: "0.2.5"
+version: "0.3.0"
 slug: "thread_rf_presence"
-description: "Passive IEEE 802.15.4 RSSI presence engine using Thread bulbs and XIAO ESP32-C6 (wireless UDP or USB)"
+description: "Multi-sniffer passive IEEE 802.15.4 RSSI presence engine using Thread bulbs and XIAO ESP32-C6 nodes"
 arch:
   - amd64
   - aarch64
@@ -24,16 +24,25 @@ ports:
   5515/udp: 5515
 ports_description:
   8080/tcp: "Optional direct Web UI port (Ingress works without exposing this)"
-  5515/udp: "Wireless XIAO ESP32-C6 batched JSONL UDP ingest port"
+  5515/udp: "Wireless XIAO ESP32-C6 batched JSONL UDP ingest port (all sniffers)"
 options:
   sniffer_mode: "udp"
   udp_port: 5515
   serial_device: "auto"
   channel: 15
   antenna: "internal"
-  ping_interval_ms: 100
+  ping_interval_ms: 50
   omr_prefix: ""
   simulate: false
+  sniffers:
+    - id: "living_room"
+      zone: "living_room"
+    - id: "kitchen"
+      zone: "kitchen"
+    - id: "office"
+      zone: "office"
+    - id: "bedroom"
+      zone: "bedroom"
   bulbs: []
 schema:
   sniffer_mode: list(udp|serial)
@@ -41,12 +50,18 @@ schema:
   serial_device: str
   channel: int(11,26)
   antenna: list(internal|external)
-  ping_interval_ms: int(45,1000)
+  ping_interval_ms: int(25,1000)
   omr_prefix: str?
   simulate: bool
+  sniffers:
+    - id: str
+      zone: str
+      ip: str?
   bulbs:
     - name: str
       friendly_name: str?
+      zone: str?
+      extra_zones: str?
       role: list(ceiling|standing)
       ipv6: str
       rloc16: str?

@@ -16,11 +16,19 @@ from rich.live import Live
 from rich.table import Table
 
 from .config import load_config, save_config
-from .detector import LivingRoomRuleDetector
+from .detector import MultiZoneDetector
 from .discover import RLOC16Discoverer
 from .features import SlidingWindowFeatureExtractor
 from .interfaces import SnifferSource
-from .models import AppConfig, GroundTruthLabel, PresenceState, RawFrame, RayFeatures
+from .models import (
+    AppConfig,
+    BulbConfig,
+    GroundTruthLabel,
+    PresenceState,
+    RawFrame,
+    RayFeatures,
+    SnifferNodeConfig,
+)
 from .pinger import StaggeredICMPv6Pinger, check_ipv6_route
 from .recorder import SessionRecorder, analyze_session
 from .sniffer import SerialSnifferSource, SimulatedSnifferSource, UdpSnifferSource
@@ -29,10 +37,16 @@ from .ui_web import WebDashboardHub
 
 app = typer.Typer(
     name="presence",
-    help="Thread Bulb RF Presence Engine (Phase 1 Living Room PoC).",
+    help="Thread Bulb RF Presence Engine (Multi-Sniffer Multi-Zone).",
     no_args_is_help=True,
 )
 console = Console()
+
+
+def _effective_sniffer_nodes(cfg: AppConfig) -> list[SnifferNodeConfig]:
+    if cfg.sniffers:
+        return list(cfg.sniffers)
+    return [SnifferNodeConfig(id=cfg.sniffer.id, zone=cfg.detector.zone)]
 
 
 def _make_sniffer(
@@ -43,14 +57,16 @@ def _make_sniffer(
     simulate: bool,
     udp_port: int | None = None,
 ) -> SnifferSource:
+    nodes = _effective_sniffer_nodes(cfg)
     if simulate:
-        return SimulatedSnifferSource(cfg.sniffer.id, cfg.bulbs)
+        return SimulatedSnifferSource(cfg.sniffer.id, cfg.bulbs, sniffer_nodes=nodes)
     if udp_port is not None or (device is None and cfg.sniffer.mode == "udp"):
         return UdpSnifferSource(
             sniffer_id=cfg.sniffer.id,
             bind_host=cfg.sniffer.udp_bind_host,
             port=udp_port if udp_port is not None else cfg.sniffer.udp_port,
             channel=channel or cfg.sniffer.channel,
+            sniffer_nodes=nodes,
         )
     return SerialSnifferSource(
         sniffer_id=cfg.sniffer.id,
@@ -82,7 +98,7 @@ def sniff(
         bool, typer.Option("--simulate", help="Use synthetic frame generator")
     ] = False,
 ) -> None:
-    """Stream raw parsed IEEE 802.15.4 frames from the XIAO ESP32-C6 sniffer."""
+    """Stream raw parsed IEEE 802.15.4 frames from the XIAO ESP32-C6 sniffer(s)."""
     cfg = load_config(config)
     sniffer = _make_sniffer(
         cfg, device=device, channel=channel, simulate=simulate, udp_port=udp_port
@@ -92,14 +108,15 @@ def sniff(
     async def _run() -> None:
         await sniffer.start()
         seen = 0
-        console.print(f"[bold green]Listening on channel {channel or cfg.sniffer.channel}...[/]")
+        console.print(f"[bold green]Listening on channel {channel or cfg.sniffer.channel}[/]")
         try:
             async for frame in sniffer.frames():
                 seen += 1
                 name = bulb_by_rloc.get(frame.src, "-")
                 console.print(
-                    f"[dim]{frame.device_ts_us:>12}[/]  src=[cyan]{frame.src:<18}[/] "
-                    f"mode={frame.mode} rssi=[bold]{frame.rssi:>4}[/] dBm lqi={frame.lqi:>3} "
+                    f"[magenta]{frame.sniffer_id:<12}[/] [dim]{frame.device_ts_us:>12}[/]  "
+                    f"src=[cyan]{frame.src:<18}[/] mode={frame.mode} "
+                    f"rssi=[bold]{frame.rssi:>4}[/] dBm lqi={frame.lqi:>3} "
                     f"ft={frame.frame_type}  bulb=[yellow]{name}[/]"
                 )
                 if count > 0 and seen >= count:
@@ -126,7 +143,7 @@ def discover(
     ] = None,
     burst_s: Annotated[
         float, typer.Option("--burst", help="Ping burst duration per bulb (seconds)")
-    ] = 4.0,
+    ] = 3.5,
     ping_hz: Annotated[
         float, typer.Option("--ping-hz", help="Targeted unicast ping rate per bulb")
     ] = 5.0,
@@ -163,7 +180,7 @@ def discover(
             )
             console.print(
                 f"Discovering {len(cfg.bulbs)} bulbs on channel {cfg.sniffer.channel} "
-                f"({burst_s:.1f}s burst @ {ping_hz:.1f} Hz each)..."
+                f"({burst_s:.1f}s burst @ {ping_hz:.1f} Hz each)"
             )
             results = await discoverer.discover_all(cfg.bulbs)
         finally:
@@ -203,7 +220,7 @@ def discover(
                 f"[bold green]Saved {updated}/{len(cfg.bulbs)} RLOC16 mappings to {config}[/]"
             )
         elif updated == 0:
-            console.print("[bold red]No RLOC16 mappings resolved; config not modified.[/]")
+            console.print("[bold red]No RLOC16 mappings resolved, config not modified.[/]")
 
     asyncio.run(_run())
 
@@ -223,7 +240,7 @@ def check(
         bool, typer.Option("--skip-serial", help="Only check Thread IPv6 route and bulb pings")
     ] = False,
 ) -> None:
-    """Preflight check: Thread IPv6 route, unicast bulb pings, and XIAO C6 serial stream."""
+    """Preflight check: Thread IPv6 route, unicast bulb pings, and XIAO C6 stream."""
     cfg = load_config(config)
 
     route_ok, route_msg = check_ipv6_route(cfg.thread.omr_prefix)
@@ -238,7 +255,8 @@ def check(
 
     async def _run_checks() -> bool:
         all_ok = route_ok
-        tbl = Table(title="Living Room Bulb Unicast IPv6 Reachability")
+        tbl = Table(title="Configured Bulb Unicast IPv6 Reachability")
+        tbl.add_column("Zone")
         tbl.add_column("Bulb", style="bold")
         tbl.add_column("Role")
         tbl.add_column("IPv6", style="dim")
@@ -254,6 +272,7 @@ def check(
             rtt = "-" if st.last_rtt_ms is None else f"{st.last_rtt_ms:.1f} ms"
             status = "[green]OK[/]" if ok else f"[red]FAIL ({st.last_error})[/]"
             tbl.add_row(
+                bulb.zone,
                 bulb.friendly_name,
                 bulb.role,
                 bulb.ipv6,
@@ -261,7 +280,7 @@ def check(
                 status,
                 rtt,
             )
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.08)
         console.print(tbl)
 
         if skip_serial:
@@ -293,7 +312,7 @@ def check(
             if rx_count == 0:
                 all_ok = False
                 console.print(
-                    "[bold yellow]Warning:[/] 0 frames captured in 2.5s. "
+                    "[bold yellow]Warning:[/] 0 frames captured in 3.0s. "
                     "Verify Thread channel and XIAO C6 antenna switch."
                 )
         except Exception as exc:
@@ -348,6 +367,9 @@ async def _run_engine(
         if not ok:
             console.print(f"[bold yellow]Warning:[/] {msg}")
 
+    nodes = _effective_sniffer_nodes(cfg)
+    sniffer_zones = {n.id: n.zone for n in nodes}
+
     sniffer = _make_sniffer(cfg, device=device, channel=None, simulate=simulate, udp_port=udp_port)
     pinger = (
         None
@@ -359,8 +381,10 @@ async def _run_engine(
             timeout_s=cfg.pinger.timeout_s,
         )
     )
-    extractor = SlidingWindowFeatureExtractor(cfg.sniffer.id, cfg.bulbs, cfg.detector)
-    detector = LivingRoomRuleDetector(cfg.detector)
+    extractor = SlidingWindowFeatureExtractor(
+        cfg.sniffer.id, cfg.bulbs, cfg.detector, sniffers=nodes
+    )
+    multi_detector = MultiZoneDetector(cfg.bulbs, sniffer_zones, cfg.detector)
     recorder = SessionRecorder(cfg.recording.output_dir, cfg)
 
     current_label: GroundTruthLabel = initial_label
@@ -381,9 +405,9 @@ async def _run_engine(
         else:
             recorder.start(label=current_label)
 
-    def reset_baseline() -> None:
-        extractor.reset_baselines()
-        detector.reset()
+    def reset_baseline(zone: str | None = None) -> None:
+        extractor.reset_baselines(zone=zone)
+        multi_detector.reset(zone=zone)
 
     def handle_key(ch: str) -> None:
         if ch in HOTKEY_LABELS:
@@ -405,25 +429,32 @@ async def _run_engine(
         await pinger.start()
 
     latest_features: list[RayFeatures] = []
-    latest_state: PresenceState | None = None
+    latest_zone_states: dict[str, PresenceState] = {}
     discovery_queue: asyncio.Queue[RawFrame] | None = None
     discovery_task: asyncio.Task[None] | None = None
     status_message = ""
 
-    async def _run_live_discovery() -> None:
+    async def _run_live_discovery(only_unmapped: bool = False) -> None:
         nonlocal discovery_queue, status_message
         if pinger is None:
             status_message = "Discovery requires live hardware (disabled in --simulate mode)."
             return
-        status_message = (
-            f"Discovering RLOC16 for {len(cfg.bulbs)} bulbs (~{len(cfg.bulbs) * 4}s)..."
-        )
-        discovery_queue = asyncio.Queue(maxsize=1024)
+        targets = [b for b in cfg.bulbs if not b.rloc16] if only_unmapped else list(cfg.bulbs)
+        if not targets:
+            status_message = "All configured bulbs already have RLOC16 addresses."
+            return
+        status_message = f"Discovering RLOC16 for {len(targets)} bulbs (~{len(targets) * 4}s)"
+        discovery_queue = asyncio.Queue(maxsize=2048)
+
+        def _on_progress(idx: int, total: int, bulb: BulbConfig) -> None:
+            nonlocal status_message
+            status_message = f"Discovering {idx}/{total}: {bulb.friendly_name}"
+
         try:
             await pinger.stop()
             adapter = _QueueSnifferAdapter(cfg.sniffer.id, discovery_queue)
             discoverer = RLOC16Discoverer(adapter, pinger)
-            results = await discoverer.discover_all(cfg.bulbs)
+            results = await discoverer.discover_all(targets, on_progress=_on_progress)
             by_name = {b.name: b for b in cfg.bulbs}
             mapped = 0
             for r in results:
@@ -433,35 +464,34 @@ async def _run_engine(
             extractor.rebuild_index()
             if mapped > 0:
                 save_config(cfg, config_path)
-            status_message = f"Discovery finished: mapped {mapped}/{len(cfg.bulbs)} bulbs."
+            status_message = f"Discovery finished: mapped {mapped}/{len(targets)} bulbs."
         except Exception as exc:
             status_message = f"Discovery failed: {exc}"
         finally:
             discovery_queue = None
             await pinger.start()
 
-    def trigger_discover() -> None:
+    def trigger_discover(only_unmapped: bool = False) -> None:
         nonlocal discovery_task
         if discovery_task is not None and not discovery_task.done():
             return
-        discovery_task = asyncio.create_task(_run_live_discovery(), name="live-discover")
+        discovery_task = asyncio.create_task(
+            _run_live_discovery(only_unmapped=only_unmapped), name="live-discover"
+        )
 
     async def ingest_loop() -> None:
         async for frame in sniffer.frames():
             if stop_event.is_set():
                 break
+            if frame.sniffer_id not in sniffer_zones:
+                sniffer_zones[frame.sniffer_id] = frame.sniffer_id
+                multi_detector.register_sniffer_zone(frame.sniffer_id, frame.sniffer_id)
             extractor.ingest(frame)
             if discovery_queue is not None:
                 with contextlib.suppress(asyncio.QueueFull):
                     discovery_queue.put_nowait(frame)
             if recorder.active:
                 recorder.write_frame(frame, extractor.resolve_bulb_name(frame))
-
-    sniffer_label = (
-        "simulated"
-        if simulate
-        else (getattr(sniffer, "resolved_device", None) or cfg.sniffer.serial_device)
-    )
 
     tasks: list[asyncio.Task[None]] = [asyncio.create_task(ingest_loop(), name="ingest")]
 
@@ -484,15 +514,35 @@ async def _run_engine(
             while not stop_event.is_set():
                 now = time.time()
                 latest_features = extractor.snapshot(
-                    now, room_quiet=detector.room_quiet_for_baseline
+                    now, room_quiet=multi_detector.room_quiet_map()
                 )
-                latest_state = detector.evaluate(latest_features, now)
+                latest_zone_states = multi_detector.evaluate(latest_features, now)
+                primary_state = latest_zone_states.get(cfg.detector.zone) or next(
+                    iter(latest_zone_states.values())
+                )
                 if recorder.active:
-                    recorder.write_features(latest_features, latest_state)
+                    recorder.write_multi_zone_features(
+                        latest_features, latest_zone_states, default_state=primary_state
+                    )
+                node_statuses = (
+                    sniffer.get_node_statuses(now) if hasattr(sniffer, "get_node_statuses") else []
+                )
+                sniffer_label = (
+                    "simulated"
+                    if simulate
+                    else (getattr(sniffer, "resolved_device", None) or cfg.sniffer.serial_device)
+                )
+                zone_ray_keys = {
+                    z: [f.ray_key for f in multi_detector.features_for_zone(latest_features, z)]
+                    for z in multi_detector.zones
+                }
                 await hub.broadcast(
                     channel=cfg.sniffer.channel,
                     sniffer_label=sniffer_label,
-                    state=latest_state,
+                    state=primary_state,
+                    zone_states=latest_zone_states,
+                    zone_ray_keys=zone_ray_keys,
+                    sniffer_nodes=node_statuses,
                     features=latest_features,
                     label=current_label,
                     recording=recorder.active,
@@ -512,17 +562,30 @@ async def _run_engine(
             while not stop_event.is_set():
                 now = time.time()
                 latest_features = extractor.snapshot(
-                    now, room_quiet=detector.room_quiet_for_baseline
+                    now, room_quiet=multi_detector.room_quiet_map()
                 )
-                latest_state = detector.evaluate(latest_features, now)
+                latest_zone_states = multi_detector.evaluate(latest_features, now)
+                primary_state = latest_zone_states.get(cfg.detector.zone) or next(
+                    iter(latest_zone_states.values())
+                )
                 if recorder.active:
-                    recorder.write_features(latest_features, latest_state)
+                    recorder.write_multi_zone_features(
+                        latest_features, latest_zone_states, default_state=primary_state
+                    )
+                sniffer_label = (
+                    "simulated"
+                    if simulate
+                    else (getattr(sniffer, "resolved_device", None) or cfg.sniffer.serial_device)
+                )
+                primary_feats = multi_detector.features_for_zone(
+                    latest_features, primary_state.zone
+                )
                 live.update(
                     render_dashboard(
                         channel=cfg.sniffer.channel,
                         sniffer_label=sniffer_label,
-                        state=latest_state,
-                        features=latest_features,
+                        state=primary_state,
+                        features=primary_feats,
                         current_label=current_label,
                         recording=recorder.active,
                         recording_path=str(recorder.session_dir) if recorder.session_dir else None,
@@ -566,7 +629,7 @@ def run(
     host: Annotated[str, typer.Option("--host", help="Web UI bind host")] = "0.0.0.0",
     port: Annotated[int, typer.Option("--port", help="Web UI bind port")] = 8080,
 ) -> None:
-    """Run the live pinger, sniffer, feature extractor, detector, and dashboard."""
+    """Run the live pinger, sniffer(s), feature extractor, multi-zone detector, and dashboard."""
     cfg = load_config(config)
     asyncio.run(
         _run_engine(
@@ -630,9 +693,10 @@ def analyze(
     session_dir: Annotated[
         Path, typer.Argument(help="Recorded session directory containing features_1s.csv")
     ],
+    zone: Annotated[str | None, typer.Option("--zone", "-z", help="Optional zone filter")] = None,
 ) -> None:
     """Print per-label RF feasibility statistics for a recorded session."""
-    summary = analyze_session(session_dir)
+    summary = analyze_session(session_dir, zone=zone)
     console.print(f"[bold]Session Analysis:[/] {summary['session_dir']}")
 
     for label, ldata in summary["labels"].items():
@@ -642,7 +706,7 @@ def analyze(
                 f"Occupied: {ldata['occupied_pct']:.1f}%  |  Mean Score: {ldata['mean_score']:.2f}"
             )
         )
-        tbl.add_column("Bulb", style="bold")
+        tbl.add_column("Ray / Bulb", style="bold")
         tbl.add_column("Role")
         tbl.add_column("Med RSSI", justify="right")
         tbl.add_column("Mean 3s Std", justify="right")
@@ -651,16 +715,16 @@ def analyze(
         tbl.add_column("Max |Delta|", justify="right")
         tbl.add_column("Rate Hz", justify="right")
 
-        for bname, bstats in ldata["bulbs"].items():
+        for bulb_name, b in ldata["bulbs"].items():
             tbl.add_row(
-                bname,
-                bstats["role"],
-                "-" if bstats["median_rssi"] is None else f"{bstats['median_rssi']:.1f}",
-                f"{bstats['mean_std_3s']:.2f}",
-                f"{bstats['p95_std_3s']:.2f}",
-                "-" if bstats["mean_abs_delta"] is None else f"{bstats['mean_abs_delta']:.2f}",
-                "-" if bstats["max_abs_delta"] is None else f"{bstats['max_abs_delta']:.2f}",
-                f"{bstats['mean_rate_hz']:.2f}",
+                bulb_name,
+                str(b["role"]),
+                "-" if b["median_rssi"] is None else f"{b['median_rssi']:.1f}",
+                f"{b['mean_std_3s']:.2f}",
+                f"{b['p95_std_3s']:.2f}",
+                "-" if b["mean_abs_delta"] is None else f"{b['mean_abs_delta']:.2f}",
+                "-" if b["max_abs_delta"] is None else f"{b['max_abs_delta']:.2f}",
+                f"{b['mean_rate_hz']:.2f}",
             )
         console.print(tbl)
 
