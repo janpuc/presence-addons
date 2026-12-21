@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+OPTIONS_FILE="/data/options.json"
+CONFIG_PATH="/config/config.yaml"
+RECORDINGS_DIR="/share/presence_recordings"
+
+mkdir -p /config "${RECORDINGS_DIR}"
+
+if [[ ! -f "${CONFIG_PATH}" ]]; then
+  echo "[presence] Seeding initial ${CONFIG_PATH} from default_config.yaml"
+  cp /app/default_config.yaml "${CONFIG_PATH}"
+fi
+
+SIMULATE="false"
+if [[ -f "${OPTIONS_FILE}" ]]; then
+  SIMULATE="$(jq -r '.simulate // false' "${OPTIONS_FILE}")"
+fi
+
+# Sync HA App options into /config/config.yaml (preserving live-discovered RLOC16 values)
+python3 - <<'PY'
+import json
+from pathlib import Path
+from presence.config import load_config, save_config
+from presence.models import BulbConfig, normalize_hex_addr
+
+cfg_path = Path("/config/config.yaml")
+opt_path = Path("/data/options.json")
+cfg = load_config(cfg_path)
+
+if opt_path.exists():
+    opts = json.loads(opt_path.read_text(encoding="utf-8"))
+    cfg.sniffer.mode = str(opts.get("sniffer_mode") or "udp")
+    cfg.sniffer.udp_port = int(opts.get("udp_port") or 5515)
+    cfg.sniffer.serial_device = str(opts.get("serial_device") or "auto")
+    cfg.sniffer.channel = int(opts.get("channel") or 15)
+    cfg.sniffer.antenna = str(opts.get("antenna") or "internal")
+    cfg.pinger.interval_ms = int(opts.get("ping_interval_ms") or 100)
+    if opts.get("omr_prefix"):
+        cfg.thread.omr_prefix = str(opts["omr_prefix"])
+
+    existing_rlocs = {b.name: b.rloc16 for b in cfg.bulbs if b.rloc16}
+    opt_bulbs = opts.get("bulbs") or []
+    if opt_bulbs:
+        new_bulbs = []
+        for item in opt_bulbs:
+            name = str(item["name"])
+            rloc = normalize_hex_addr(item.get("rloc16")) or existing_rlocs.get(name)
+            new_bulbs.append(
+                BulbConfig(
+                    name=name,
+                    friendly_name=str(item.get("friendly_name") or name),
+                    role=str(item.get("role") or "ceiling"),
+                    zone=cfg.detector.zone,
+                    ipv6=str(item["ipv6"]),
+                    rloc16=rloc,
+                )
+            )
+        cfg.bulbs = new_bulbs
+
+cfg.recording.output_dir = "/share/presence_recordings"
+save_config(cfg, cfg_path)
+print(
+    f"[presence] Mode={cfg.sniffer.mode} udp_port={cfg.sniffer.udp_port} "
+    f"ch={cfg.sniffer.channel} bulbs={len(cfg.bulbs)} recordings={cfg.recording.output_dir}"
+)
+PY
+
+echo "[presence] Thread IPv6 routes visible inside HAOS container:"
+ip -6 route show | grep -E 'fd[0-9a-f]{2}:|wpan' || true
+
+ARGS=("run" "--config" "${CONFIG_PATH}" "--web" "--host" "0.0.0.0" "--port" "8080")
+if [[ "${SIMULATE}" == "true" ]]; then
+  ARGS+=("--simulate")
+fi
+
+echo "[presence] Starting: presence ${ARGS[*]}"
+exec presence "${ARGS[@]}"

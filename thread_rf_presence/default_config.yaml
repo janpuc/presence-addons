@@ -1,0 +1,39 @@
+sniffer:
+  id: living_room_c6_1
+  mode: udp
+  udp_bind_host: "0.0.0.0"
+  udp_port: 5515
+  serial_device: auto
+  baudrate: 115200
+  channel: 15
+  antenna: internal
+
+thread:
+  network_name: ""
+  pan_id: ""
+  omr_prefix: ""
+
+pinger:
+  interval_ms: 100
+  payload_bytes: 12
+  timeout_s: 1.0
+
+detector:
+  zone: living_room
+  window_median_s: 1.0
+  window_variance_s: 3.0
+  baseline_quiet_s: 60.0
+  baseline_ema_alpha: 0.02
+  motion_std_threshold_db: 1.8
+  shadow_delta_threshold_db: 2.5
+  standing_weight: 1.6
+  ceiling_weight: 1.0
+  min_active_bulbs: 2
+  enter_score_threshold: 2.2
+  exit_score_threshold: 1.2
+  occupied_hold_s: 15.0
+
+recording:
+  output_dir: /share/presence_recordings
+
+bulbs: []

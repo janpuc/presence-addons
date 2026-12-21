@@ -1,0 +1,52 @@
+name: "Thread RF Presence Engine"
+version: "0.2.1"
+slug: "thread_rf_presence"
+description: "Passive IEEE 802.15.4 RSSI presence engine using Thread bulbs and XIAO ESP32-C6 (wireless UDP or USB)"
+arch:
+  - amd64
+  - aarch64
+startup: services
+boot: auto
+init: false
+host_network: true
+uart: true
+usb: true
+udev: true
+ingress: true
+ingress_port: 8080
+panel_icon: "mdi:radar"
+panel_title: "RF Presence"
+map:
+  - addon_config:rw
+  - share:rw
+ports:
+  8080/tcp: 8080
+  5515/udp: 5515
+ports_description:
+  8080/tcp: "Optional direct Web UI port (Ingress works without exposing this)"
+  5515/udp: "Wireless XIAO ESP32-C6 batched JSONL UDP ingest port"
+options:
+  sniffer_mode: "udp"
+  udp_port: 5515
+  serial_device: "auto"
+  channel: 15
+  antenna: "internal"
+  ping_interval_ms: 100
+  omr_prefix: ""
+  simulate: false
+  bulbs: []
+schema:
+  sniffer_mode: list(udp|serial)
+  udp_port: int(1024,65535)
+  serial_device: str
+  channel: int(11,26)
+  antenna: list(internal|external)
+  ping_interval_ms: int(45,1000)
+  omr_prefix: str?
+  simulate: bool
+  bulbs:
+    - name: str
+      friendly_name: str?
+      role: list(ceiling|standing)
+      ipv6: str
+      rloc16: str?
