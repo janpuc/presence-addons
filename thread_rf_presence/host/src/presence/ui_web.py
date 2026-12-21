@@ -19,169 +19,603 @@ INDEX_HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Thread RF Presence (Phase 1)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>RF Presence</title>
   <style>
     :root {
-      --bg: #0f1419; --card: #182028; --border: #2a3642;
-      --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
-      --standing: #e3b341; --ok: #3fb950; --warn: #f85149;
+      --bg: #0b1017;
+      --surface: #131b26;
+      --surface-2: #192433;
+      --border: #253347;
+      --text: #eef3f9;
+      --muted: #8a9bb3;
+      --accent: #4da3ff;
+      --standing: #f0b429;
+      --ok: #2ecc71;
+      --ok-bg: rgba(46, 204, 113, 0.16);
+      --idle: #60a5fa;
+      --idle-bg: rgba(96, 165, 250, 0.14);
+      --danger: #ff5c5c;
+      --danger-bg: rgba(255, 92, 92, 0.16);
+      --radius: 14px;
     }
-    * { box-sizing: border-box; }
-    body { margin: 0; font-family: ui-sans-serif, system-ui, sans-serif; background: var(--bg); color: var(--text); padding: 16px; }
-    h1, h2 { margin: 0 0 8px 0; font-weight: 600; }
-    .top { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
-    .badge { padding: 6px 12px; border-radius: 999px; font-weight: 700; font-size: 14px; }
-    .badge.empty { background: #1f3b5c; color: #9ecbff; }
-    .badge.occupied { background: #1e4620; color: #7ee787; }
-    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
-    button { background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; cursor: pointer; font-size: 13px; }
-    button.active { border-color: var(--accent); background: #1f3247; font-weight: 700; }
-    button.rec-on { border-color: var(--warn); background: #4a1c1c; color: #ff9b9b; font-weight: 700; }
-    .section-title { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 12px 0 8px 0; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
-    .card.standing { border-color: var(--standing); }
-    .card-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
-    .rloc { font-family: ui-monospace, monospace; font-size: 12px; color: var(--accent); }
-    .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; font-size: 12px; margin-bottom: 8px; }
-    .metric span { display: block; color: var(--muted); font-size: 11px; }
-    .metric strong { font-size: 14px; }
-    canvas { width: 100%; height: 54px; display: block; background: #111820; border-radius: 6px; }
-    .meta { font-size: 12px; color: var(--muted); margin-top: 12px; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 12px 14px 36px;
+    }
+    /* Sticky live status bar */
+    .hero {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(11, 16, 23, 0.9);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 14px;
+      margin: 0 -14px 14px;
+    }
+    .hero-inner {
+      max-width: 952px;
+      margin: 0 auto;
+    }
+    .hero-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .title-group h1 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .conn-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+    .conn-dot.live { background: var(--ok); box-shadow: 0 0 8px rgba(46, 204, 113, 0.7); }
+    .conn-dot.err { background: var(--danger); }
+    .subline {
+      margin-top: 3px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .status-pill {
+      padding: 7px 13px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .status-pill.empty {
+      background: var(--idle-bg);
+      color: #93c5fd;
+      border-color: rgba(96, 165, 250, 0.35);
+    }
+    .status-pill.occupied {
+      background: var(--ok-bg);
+      color: #6ee7b7;
+      border-color: rgba(46, 204, 113, 0.4);
+    }
+    .score-bar-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .score-track {
+      flex: 1;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      overflow: hidden;
+    }
+    .score-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--accent), var(--ok));
+      transition: width 0.25s ease;
+    }
+    .score-num {
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+      min-width: 74px;
+      text-align: right;
+    }
+    .toast {
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--standing);
+      display: none;
+    }
+    .toast.show { display: block; }
+
+    /* Control bar */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px;
+      margin-bottom: 14px;
+    }
+    .action-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .label-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 7px;
+    }
+    @media (min-width: 680px) {
+      .label-grid { grid-template-columns: repeat(6, 1fr); }
+    }
+    button {
+      appearance: none;
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 8px;
+      min-height: 42px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
+      text-align: center;
+      line-height: 1.2;
+    }
+    button:active { transform: scale(0.98); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.active {
+      background: rgba(77, 163, 255, 0.18);
+      border-color: var(--accent);
+      color: #cfe6ff;
+    }
+    button.rec-btn.rec-on {
+      background: var(--danger-bg);
+      border-color: var(--danger);
+      color: #ff9c9c;
+    }
+
+    /* Section headers & cards */
+    .section-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin: 14px 2px 8px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--muted);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+    }
+    @media (min-width: 640px) {
+      .grid { grid-template-columns: repeat(2, 1fr); }
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 13px;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .card.standing { border-left: 3px solid var(--standing); }
+    .card.ceiling { border-left: 3px solid var(--accent); }
+    .card.triggered {
+      border-color: rgba(46, 204, 113, 0.7);
+      box-shadow: 0 0 0 1px rgba(46, 204, 113, 0.25);
+    }
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .card-name {
+      font-size: 14px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .card-rloc {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--muted);
+      background: var(--surface-2);
+      padding: 2px 6px;
+      border-radius: 6px;
+      flex-shrink: 0;
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .metric {
+      background: var(--surface-2);
+      border-radius: 8px;
+      padding: 6px 7px;
+      text-align: center;
+    }
+    .metric span {
+      display: block;
+      font-size: 10px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .metric strong {
+      display: block;
+      margin-top: 2px;
+      font-size: 14px;
+      font-variant-numeric: tabular-nums;
+    }
+    .metric strong.hot { color: #fbbf24; }
+    .metric strong.alert { color: #6ee7b7; }
+    .metric strong.muted { color: var(--muted); }
+    canvas.spark {
+      width: 100%;
+      height: 58px;
+      display: block;
+      background: #0d141e;
+      border: 1px solid #1d293a;
+      border-radius: 8px;
+    }
+
+    details.debug {
+      margin-top: 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 12px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    details.debug summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--text);
+      user-select: none;
+    }
+    .debug-body {
+      margin-top: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      line-height: 1.5;
+      word-break: break-word;
+    }
   </style>
 </head>
 <body>
-  <div class="top">
-    <div>
-      <h1>Thread RF Presence Engine (Living Room)</h1>
-      <div id="subtitle" style="font-size:13px;color:var(--muted)">Connecting...</div>
+  <div class="wrap">
+    <header class="hero">
+      <div class="hero-inner">
+        <div class="hero-row">
+          <div class="title-group">
+            <h1><span id="connDot" class="conn-dot"></span>Living Room RF Presence</h1>
+            <div id="subtitle" class="subline">Connecting</div>
+          </div>
+          <div id="occBadge" class="status-pill empty">EMPTY</div>
+        </div>
+        <div class="score-bar-row">
+          <div class="score-track"><div id="scoreFill" class="score-fill"></div></div>
+          <div id="scoreNum" class="score-num">Score 0.00</div>
+        </div>
+        <div id="statusBanner" class="toast"></div>
+      </div>
+    </header>
+
+    <section class="panel">
+      <div class="action-row">
+        <button id="recBtn" class="rec-btn">Start Recording</button>
+        <button id="resetBaseBtn">Reset Baseline</button>
+        <button id="discoverBtn">Discover RLOC16</button>
+      </div>
+      <div class="label-grid" id="labelButtons">
+        <button data-label="empty">Empty</button>
+        <button data-label="empty_with_bunnies">Empty + Bunnies</button>
+        <button data-label="walking">Walking</button>
+        <button data-label="sitting">Sitting</button>
+        <button data-label="bunny_near_sniffer">Bunny Near</button>
+        <button data-label="unlabeled">Unlabeled</button>
+      </div>
+    </section>
+
+    <div class="section-head">
+      <span>Horizontal / Cross-Couch Rays</span>
+      <span id="standingCount">0 rays</span>
     </div>
-    <div style="display:flex;gap:12px;align-items:center;">
-      <div id="scoreBox" style="font-size:20px;font-weight:700">Score: 0.00</div>
-      <div id="occBadge" class="badge empty">EMPTY</div>
+    <div class="grid" id="standingGrid"></div>
+
+    <div class="section-head">
+      <span>Ceiling Rays</span>
+      <span id="ceilingCount">0 rays</span>
     </div>
+    <div class="grid" id="ceilingGrid"></div>
+
+    <details class="debug">
+      <summary>Diagnostics &amp; Unmapped Thread Nodes</summary>
+      <div id="debugMeta" class="debug-body">Waiting for telemetry</div>
+      <div id="unknownBox" class="debug-body">Unmapped RLOC16s: none</div>
+    </details>
   </div>
-
-  <div class="controls" id="labelButtons">
-    <button data-label="empty">1: empty</button>
-    <button data-label="empty_with_bunnies">2: empty_with_bunnies</button>
-    <button data-label="walking">3: walking</button>
-    <button data-label="sitting">4: sitting</button>
-    <button data-label="bunny_near_sniffer">5: bunny_near_sniffer</button>
-    <button data-label="unlabeled">0: unlabeled</button>
-    <button id="recBtn">Start Recording</button>
-    <button id="resetBaseBtn">Reset Baseline</button>
-    <button id="discoverBtn">Discover RLOC16</button>
-  </div>
-  <div id="statusBanner" class="meta" style="margin:0 0 10px 0;color:var(--standing)"></div>
-
-  <div class="section-title">Standing Lamp (Horizontal Torso-Height Ray)</div>
-  <div class="grid" id="standingGrid"></div>
-
-  <div class="section-title">Ceiling Bulbs (4x Overhead Diagonal Rays)</div>
-  <div class="grid" id="ceilingGrid"></div>
-
-  <div class="meta" id="unknownBox">Unmapped RLOC16s: none</div>
 
   <script>
-    // Use a relative URL so WebSocket works both standalone and behind Home Assistant Ingress
-    const wsUrl = new URL("ws", window.location.href);
-    wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(wsUrl.toString());
+    const cardRegistry = new Map();
+    let ws = null;
+    let reconnectTimer = null;
 
     function sendCmd(obj) {
-      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(obj));
+      }
     }
 
-    document.querySelectorAll("#labelButtons button[data-label]").forEach(btn => {
+    document.querySelectorAll("#labelButtons button[data-label]").forEach((btn) => {
       btn.addEventListener("click", () => sendCmd({ action: "label", label: btn.dataset.label }));
     });
     document.getElementById("recBtn").addEventListener("click", () => sendCmd({ action: "toggle_record" }));
     document.getElementById("resetBaseBtn").addEventListener("click", () => sendCmd({ action: "reset_baseline" }));
     document.getElementById("discoverBtn").addEventListener("click", () => sendCmd({ action: "discover" }));
 
-    function drawSpark(canvas, values, color) {
+    function drawSpark(canvas, values, baseline, color) {
+      const dpr = window.devicePixelRatio || 1;
+      const cssW = canvas.clientWidth || 260;
+      const cssH = canvas.clientHeight || 58;
+      const targetW = Math.round(cssW * dpr);
+      const targetH = Math.round(cssH * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
       const ctx = canvas.getContext("2d");
-      const w = canvas.width = canvas.clientWidth * 2;
-      const h = canvas.height = canvas.clientHeight * 2;
-      ctx.clearRect(0, 0, w, h);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
       if (!values || values.length < 2) return;
-      const min = Math.min(...values) - 1;
-      const max = Math.max(...values) + 1;
-      const span = Math.max(2, max - min);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 3;
+
+      const pts = baseline != null ? values.concat([baseline]) : values;
+      const min = Math.min(...pts) - 1.5;
+      const max = Math.max(...pts) + 1.5;
+      const span = Math.max(4, max - min);
+      const padX = 6;
+      const padY = 7;
+      const plotW = cssW - padX * 2;
+      const plotH = cssH - padY * 2;
+      const toY = (v) => padY + plotH - ((v - min) / span) * plotH;
+
+      // Baseline dashed reference line
+      if (baseline != null) {
+        const by = toY(baseline);
+        ctx.save();
+        ctx.strokeStyle = "rgba(138, 155, 179, 0.45)";
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(padX, by);
+        ctx.lineTo(cssW - padX, by);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Line + soft fill under curve
       ctx.beginPath();
       values.forEach((v, i) => {
-        const x = (i / (values.length - 1)) * (w - 8) + 4;
-        const y = h - 6 - ((v - min) / span) * (h - 12);
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        const x = padX + (i / (values.length - 1)) * plotW;
+        const y = toY(v);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
       });
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.lineJoin = "round";
       ctx.stroke();
+
+      ctx.lineTo(padX + plotW, cssH - 2);
+      ctx.lineTo(padX, cssH - 2);
+      ctx.closePath();
+      const grad = ctx.createLinearGradient(0, 0, 0, cssH);
+      grad.addColorStop(0, color + "38");
+      grad.addColorStop(1, color + "03");
+      ctx.fillStyle = grad;
+      ctx.fill();
     }
 
-    function renderCards(container, items, isStanding) {
-      container.innerHTML = "";
-      items.forEach(f => {
-        const card = document.createElement("div");
-        card.className = "card" + (isStanding ? " standing" : "");
-        const med = f.median_rssi_1s == null ? "-" : f.median_rssi_1s.toFixed(1);
-        const delta = f.baseline_delta == null ? "-" : (f.baseline_delta >= 0 ? "+" : "") + f.baseline_delta.toFixed(1);
-        card.innerHTML = `
-          <div class="card-head">
-            <strong>${f.friendly_name}</strong>
-            <span class="rloc">${f.rloc16 || "unmapped"}</span>
-          </div>
-          <div class="metrics">
-            <div class="metric"><span>1s Med</span><strong>${med}</strong></div>
-            <div class="metric"><span>3s Std</span><strong>${f.std_rssi_3s.toFixed(2)}</strong></div>
-            <div class="metric"><span>Delta</span><strong>${delta}</strong></div>
-            <div class="metric"><span>Rate</span><strong>${f.packet_rate_hz.toFixed(1)} Hz</strong></div>
-          </div>
-          <canvas></canvas>
-        `;
-        container.appendChild(card);
-        drawSpark(card.querySelector("canvas"), f.recent_medians, isStanding ? "#e3b341" : "#58a6ff");
+    function getOrCreateCard(container, bulbName, isStanding) {
+      let entry = cardRegistry.get(bulbName);
+      if (entry && entry.container === container) {
+        return entry;
+      }
+      if (entry) {
+        entry.el.remove();
+      }
+      const el = document.createElement("div");
+      el.className = "card " + (isStanding ? "standing" : "ceiling");
+      el.innerHTML = `
+        <div class="card-head">
+          <div class="card-name"></div>
+          <div class="card-rloc"></div>
+        </div>
+        <div class="metrics">
+          <div class="metric"><span>RSSI</span><strong class="v-med">-</strong></div>
+          <div class="metric"><span>Delta</span><strong class="v-delta">-</strong></div>
+          <div class="metric"><span>3s Std</span><strong class="v-std">-</strong></div>
+          <div class="metric"><span>Rate</span><strong class="v-rate">-</strong></div>
+        </div>
+        <canvas class="spark"></canvas>
+      `;
+      container.appendChild(el);
+      entry = {
+        el,
+        container,
+        nameEl: el.querySelector(".card-name"),
+        rlocEl: el.querySelector(".card-rloc"),
+        medEl: el.querySelector(".v-med"),
+        deltaEl: el.querySelector(".v-delta"),
+        stdEl: el.querySelector(".v-std"),
+        rateEl: el.querySelector(".v-rate"),
+        canvas: el.querySelector("canvas.spark"),
+      };
+      cardRegistry.set(bulbName, entry);
+      return entry;
+    }
+
+    function updateCards(container, items, isStanding, activeSet) {
+      const seen = new Set();
+      items.forEach((f) => {
+        seen.add(f.bulb_name);
+        const c = getOrCreateCard(container, f.bulb_name, isStanding);
+        const isActive = activeSet.has(f.bulb_name);
+        c.el.classList.toggle("triggered", isActive);
+        c.nameEl.textContent = f.friendly_name;
+        c.rlocEl.textContent = f.rloc16 || "unmapped";
+
+        c.medEl.textContent = f.median_rssi_1s == null ? "-" : f.median_rssi_1s.toFixed(1);
+
+        if (f.baseline_delta == null) {
+          c.deltaEl.textContent = "-";
+          c.deltaEl.className = "v-delta muted";
+        } else {
+          const d = f.baseline_delta;
+          c.deltaEl.textContent = (d >= 0 ? "+" : "") + d.toFixed(1);
+          c.deltaEl.className = "v-delta" + (Math.abs(d) >= 2.2 ? " alert" : Math.abs(d) >= 1.1 ? " hot" : "");
+        }
+
+        c.stdEl.textContent = f.std_rssi_3s.toFixed(2);
+        c.stdEl.className = "v-std" + (f.std_rssi_3s >= 1.8 ? " alert" : f.std_rssi_3s >= 1.1 ? " hot" : "");
+        c.rateEl.textContent = f.packet_rate_hz.toFixed(1) + " Hz";
+
+        drawSpark(c.canvas, f.recent_medians, f.baseline_ema, isStanding ? "#f0b429" : "#4da3ff");
       });
+
+      // Prune removed bulbs only if config changed (never during normal updates)
+      for (const [name, entry] of cardRegistry.entries()) {
+        if (entry.container === container && !seen.has(name)) {
+          entry.el.remove();
+          cardRegistry.delete(name);
+        }
+      }
     }
 
-    ws.onmessage = (ev) => {
-      const data = JSON.parse(ev.data);
+    function applySnapshot(data) {
       const st = data.state;
+      const baseText = st && st.baseline_frozen ? "Base frozen" : "Base adapting";
       document.getElementById("subtitle").textContent =
-        `Channel ${data.channel} | Sniffer ${data.sniffer_label} | Frames ${data.total_frames} | Quiet ${st ? st.quiet_seconds : 0}s | Baseline ${st && st.baseline_frozen ? "FROZEN" : "ADAPTING"}`;
-      document.getElementById("scoreBox").textContent = `Score: ${st ? st.score.toFixed(2) : "0.00"}`;
+        `Ch ${data.channel} · Quiet ${st ? st.quiet_seconds : 0}s · ${baseText} · ${data.total_frames.toLocaleString()} frames`;
+
+      const score = st ? st.score : 0;
+      document.getElementById("scoreNum").textContent = `Score ${score.toFixed(2)}`;
+      document.getElementById("scoreFill").style.width = `${Math.min(100, (score / 6.0) * 100)}%`;
+
       const badge = document.getElementById("occBadge");
       if (st && st.occupied) {
-        badge.className = "badge occupied";
-        badge.textContent = `OCCUPIED (${st.state.toUpperCase()})`;
+        badge.className = "status-pill occupied";
+        badge.textContent = st.state === "motion" ? "OCCUPIED · MOTION" : "OCCUPIED · STATIC";
       } else {
-        badge.className = "badge empty";
+        badge.className = "status-pill empty";
         badge.textContent = "EMPTY";
       }
 
-      document.querySelectorAll("#labelButtons button[data-label]").forEach(btn => {
+      document.querySelectorAll("#labelButtons button[data-label]").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.label === data.label);
       });
+
       const recBtn = document.getElementById("recBtn");
-      recBtn.classList.toggle("rec-on", data.recording);
-      recBtn.textContent = data.recording ? "Stop Recording" : "Start Recording";
+      recBtn.classList.toggle("rec-on", !!data.recording);
+      recBtn.textContent = data.recording ? "● Stop Recording" : "Start Recording";
+
       const discBtn = document.getElementById("discoverBtn");
       discBtn.disabled = !!data.discovering;
-      discBtn.textContent = data.discovering ? "Discovering..." : "Discover RLOC16";
-      document.getElementById("statusBanner").textContent = data.status_message || "";
+      discBtn.textContent = data.discovering ? "Discovering" : "Discover RLOC16";
+
+      const toast = document.getElementById("statusBanner");
+      const msg = data.status_message || (data.recording && data.recording_path ? `Recording to ${data.recording_path}` : "");
+      toast.textContent = msg;
+      toast.classList.toggle("show", !!msg);
 
       const feats = data.features || [];
-      renderCards(document.getElementById("standingGrid"), feats.filter(f => f.role === "standing"), true);
-      renderCards(document.getElementById("ceilingGrid"), feats.filter(f => f.role !== "standing"), false);
+      const standing = feats.filter((f) => f.role === "standing");
+      const ceiling = feats.filter((f) => f.role !== "standing");
+      const activeSet = new Set((st && st.active_bulbs) || []);
+
+      document.getElementById("standingCount").textContent = `${standing.length} ray${standing.length === 1 ? "" : "s"}`;
+      document.getElementById("ceilingCount").textContent = `${ceiling.length} ray${ceiling.length === 1 ? "" : "s"}`;
+
+      updateCards(document.getElementById("standingGrid"), standing, true, activeSet);
+      updateCards(document.getElementById("ceilingGrid"), ceiling, false, activeSet);
+
+      document.getElementById("debugMeta").textContent =
+        `Sniffer: ${data.sniffer_label} | Label: ${data.label} | Active bulbs: ${Array.from(activeSet).join(", ") || "none"}`;
 
       const unk = Object.entries(data.unknown_rlocs || {})
         .sort((a, b) => b[1].count - a[1].count)
-        .slice(0, 6)
+        .slice(0, 8)
         .map(([k, v]) => `${k} (${v.count} @ ${v.last_rssi} dBm)`);
-      document.getElementById("unknownBox").textContent = "Unmapped RLOC16s: " + (unk.length ? unk.join(", ") : "none");
-    };
+      document.getElementById("unknownBox").textContent =
+        "Unmapped RLOC16s: " + (unk.length ? unk.join(", ") : "none");
+    }
+
+    function connectWs() {
+      const dot = document.getElementById("connDot");
+      const wsUrl = new URL("ws", window.location.href);
+      wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(wsUrl.toString());
+
+      ws.onopen = () => {
+        dot.className = "conn-dot live";
+      };
+      ws.onmessage = (ev) => {
+        try {
+          applySnapshot(JSON.parse(ev.data));
+        } catch (_) {}
+      };
+      ws.onclose = () => {
+        dot.className = "conn-dot err";
+        if (!reconnectTimer) {
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            connectWs();
+          }, 1500);
+        }
+      };
+      ws.onerror = () => {
+        dot.className = "conn-dot err";
+      };
+    }
+
+    connectWs();
   </script>
 </body>
 </html>
