@@ -12,8 +12,8 @@ first so child bulbs claim their direct child RLOC16 before parent routers claim
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import statistics
-import time
 from collections import Counter, defaultdict
 from collections.abc import Callable
 
@@ -27,28 +27,28 @@ async def _collect_frames_for(
     *,
     burst_task: asyncio.Task[None] | None = None,
 ) -> list[RawFrame]:
+    """Collect all frames from `sniffer` for the full `duration_s` window.
+
+    Uses a single outer timeout around `async for` instead of per-frame
+    `asyncio.wait_for(stream.__anext__(), timeout=...)`, because timing out an
+    async generator's `__anext__` cancels the generator and drops all remaining
+    batches when wireless sniffers flush on 500 ms intervals.
+    """
     collected: list[RawFrame] = []
-    deadline = time.monotonic() + duration_s
-    stream = sniffer.frames()
-    try:
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            try:
-                frame = await asyncio.wait_for(stream.__anext__(), timeout=min(0.2, remaining))
-            except TimeoutError:
-                continue
-            except StopAsyncIteration:
-                break
+
+    async def _drain() -> None:
+        async for frame in sniffer.frames():
             collected.append(frame)
+
+    try:
+        await asyncio.wait_for(_drain(), timeout=duration_s)
+    except TimeoutError:
+        pass
     finally:
         if burst_task is not None and not burst_task.done():
             burst_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await burst_task
-            except asyncio.CancelledError:
-                pass
     return collected
 
 

@@ -292,14 +292,16 @@ def check(
             if hasattr(sniffer, "request_status"):
                 await sniffer.request_status()
             rx_count = 0
-            deadline = time.monotonic() + 3.0
-            stream = sniffer.frames()
-            while time.monotonic() < deadline and rx_count < 3:
-                try:
-                    await asyncio.wait_for(stream.__anext__(), timeout=0.3)
+
+            async def _sample_rx() -> None:
+                nonlocal rx_count
+                async for _frame in sniffer.frames():
                     rx_count += 1
-                except TimeoutError:
-                    continue
+                    if rx_count >= 3:
+                        return
+
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(_sample_rx(), timeout=3.0)
             events = getattr(sniffer, "events", [])
             status_ev = next(
                 (ev for ev in reversed(events) if ev.get("event") == "status"),
