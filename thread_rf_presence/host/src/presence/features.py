@@ -42,6 +42,7 @@ class _RayBuffer:
     baseline_std_ema: float = 0.6
     baseline_seed_samples: list[float] = field(default_factory=list)
     baseline_seed_stds: list[float] = field(default_factory=list)
+    calm_positive_since: float | None = None
 
 
 class SlidingWindowFeatureExtractor:
@@ -112,6 +113,7 @@ class SlidingWindowFeatureExtractor:
                     buf.baseline_std_ema = 0.6
                     buf.baseline_seed_samples.clear()
                     buf.baseline_seed_stds.clear()
+                    buf.calm_positive_since = None
 
     def resolve_bulb_name(self, frame: RawFrame) -> str | None:
         src = normalize_hex_addr(frame.src)
@@ -173,6 +175,7 @@ class SlidingWindowFeatureExtractor:
             buf.baseline_std_ema = 0.6
             buf.baseline_seed_samples.clear()
             buf.baseline_seed_stds.clear()
+            buf.calm_positive_since = None
 
     def _is_ray_quiet_for_baseline(
         self,
@@ -196,6 +199,7 @@ class SlidingWindowFeatureExtractor:
         now: float,
         *,
         room_quiet: bool | dict[str, bool],
+        stale_zones: dict[str, bool] | None = None,
     ) -> list[RayFeatures]:
         """Compute current sliding-window features across all active/configured rays."""
         win_med = self.config.window_median_s
@@ -204,6 +208,8 @@ class SlidingWindowFeatureExtractor:
         max_win = max(win_med, win_var, win_shadow)
         quiet_std_cap = self.config.motion_std_threshold_db * 0.9
         alpha = self.config.baseline_ema_alpha
+        pos_heal_db = self.config.positive_heal_delta_db
+        pos_heal_s = self.config.positive_heal_s
 
         results: list[RayFeatures] = []
         for (sid, _bname), buf in self._buffers.items():
@@ -235,10 +241,35 @@ class SlidingWindowFeatureExtractor:
             pkt_rate = len(s3) / win_var if win_var > 0 else 0.0
 
             ray_quiet = self._is_ray_quiet_for_baseline(sid, bulb, room_quiet)
+            sz = self._sniffer_zones.get(sid, sid)
+            ray_stale = bool(
+                stale_zones and (stale_zones.get(bulb.zone, False) or stale_zones.get(sz, False))
+            )
+
             baseline_frozen = True
             if median_1s is not None and shadow_rssi is not None:
                 buf.recent_medians.append(median_1s)
                 ray_calm = std_3s <= quiet_std_cap
+
+                # Track sustained calm positive RSSI (stronger than baseline -> inverted
+                # boot-while-occupied baseline or opened door, never human shadowing).
+                # Require low variance (std <= 1.0 dB) so fading multipath-null rays
+                # cannot heal upward on transient peaks.
+                if (
+                    buf.baseline_ema is not None
+                    and std_3s <= 1.0
+                    and (shadow_rssi - buf.baseline_ema) >= pos_heal_db
+                ):
+                    if buf.calm_positive_since is None:
+                        buf.calm_positive_since = now
+                else:
+                    buf.calm_positive_since = None
+
+                positive_healing = (
+                    buf.calm_positive_since is not None
+                    and (now - buf.calm_positive_since) >= pos_heal_s
+                )
+
                 if buf.baseline_ema is None:
                     if ray_calm:
                         buf.baseline_seed_samples.append(shadow_rssi)
@@ -249,12 +280,22 @@ class SlidingWindowFeatureExtractor:
                                 0.35, float(statistics.mean(buf.baseline_seed_stds))
                             )
                             baseline_frozen = False
-                elif ray_quiet and ray_calm:
-                    buf.baseline_ema = (1.0 - alpha) * buf.baseline_ema + alpha * shadow_rssi
+                elif ray_calm and (ray_quiet or positive_healing or ray_stale):
+                    eff_alpha = 0.08 if positive_healing else (0.04 if ray_stale else alpha)
+                    buf.baseline_ema = (
+                        1.0 - eff_alpha
+                    ) * buf.baseline_ema + eff_alpha * shadow_rssi
                     buf.baseline_std_ema = max(
                         0.35, (1.0 - alpha) * buf.baseline_std_ema + alpha * std_3s
                     )
                     baseline_frozen = False
+                elif ray_quiet:
+                    # Even if one noisy ray (e.g. a multipath fade null) exceeds ray_calm while
+                    # the room itself is confirmed empty, keep learning its true empty-room noise
+                    # floor so it does not impersonate a calm ray.
+                    buf.baseline_std_ema = max(
+                        0.35, (1.0 - alpha) * buf.baseline_std_ema + alpha * min(std_3s, 4.0)
+                    )
 
             delta = (
                 round(shadow_rssi - buf.baseline_ema, 3)

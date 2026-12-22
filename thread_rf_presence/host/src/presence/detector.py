@@ -26,6 +26,9 @@ class LivingRoomRuleDetector:
         self.config = config
         self._occupied: bool = False
         self._last_above_exit_ts: float | None = None
+        self._last_motion_ts: float | None = None
+        self._consec_micro_motion: int = 0
+        self._stale_static: bool = False
         self._quiet_since_ts: float | None = None
         self._last_eval_ts: float | None = None
 
@@ -35,9 +38,16 @@ class LivingRoomRuleDetector:
             return False
         return (self._last_eval_ts - self._quiet_since_ts) >= self.config.baseline_quiet_s
 
+    @property
+    def stale_static_for_baseline(self) -> bool:
+        return self._stale_static
+
     def reset(self) -> None:
         self._occupied = False
         self._last_above_exit_ts = None
+        self._last_motion_ts = None
+        self._consec_micro_motion = 0
+        self._stale_static = False
         self._quiet_since_ts = None
         self._last_eval_ts = None
 
@@ -57,6 +67,7 @@ class LivingRoomRuleDetector:
 
         stay_shadow_hits = 0
         stay_micro_motion_hits = 0
+        max_neg_shadow_db = 0.0
         delta_sq_sum = 0.0
 
         for f in features:
@@ -67,7 +78,9 @@ class LivingRoomRuleDetector:
                 continue
 
             is_reliable_ray = (
-                f.baseline_ema is not None and f.baseline_ema >= cfg.reliable_rssi_floor_dbm
+                f.baseline_ema is not None
+                and f.baseline_ema >= cfg.reliable_rssi_floor_dbm
+                and f.baseline_std_ema <= 1.25
             )
             ray_motion_thresh = max(cfg.motion_std_threshold_db, f.baseline_std_ema * 2.4)
             ray_shadow_thresh = max(cfg.shadow_delta_threshold_db, f.baseline_std_ema * 2.8)
@@ -76,10 +89,14 @@ class LivingRoomRuleDetector:
                 ray_shadow_thresh = max(ray_shadow_thresh, 4.5)
 
             motion_ratio = f.std_rssi_3s / ray_motion_thresh if ray_motion_thresh > 0 else 0.0
-            abs_delta = abs(f.baseline_delta) if f.baseline_delta is not None else 0.0
+            signed_delta = f.baseline_delta if f.baseline_delta is not None else 0.0
+            abs_delta = abs(signed_delta)
+            neg_shadow = max(0.0, -signed_delta)
             shadow_ratio = abs_delta / ray_shadow_thresh if ray_shadow_thresh > 0 else 0.0
 
             if is_reliable_ray:
+                if neg_shadow > max_neg_shadow_db:
+                    max_neg_shadow_db = neg_shadow
                 delta_sq_sum += abs_delta * abs_delta
                 stay_shadow_thresh = max(
                     cfg.stay_shadow_delta_threshold_db,
@@ -87,12 +104,14 @@ class LivingRoomRuleDetector:
                 )
                 stay_motion_thresh = max(
                     cfg.stay_motion_std_threshold_db,
-                    f.baseline_std_ema * 1.9,
+                    f.baseline_std_ema * 2.1,
                 )
-                if f.role == "standing" and f.baseline_std_ema <= 0.55:
-                    stay_shadow_thresh = min(stay_shadow_thresh, 1.15)
+                if f.role == "standing" and f.baseline_std_ema <= 0.45:
+                    stay_shadow_thresh = min(stay_shadow_thresh, 1.4)
 
-                if abs_delta >= stay_shadow_thresh:
+                # Static shadow STAY requires negative RF attenuation (actual body shadowing)
+                # so positive RSSI recovery when leaving a room never deadlocks STAY.
+                if neg_shadow >= stay_shadow_thresh:
                     stay_shadow_hits += 1
                 if f.std_rssi_3s >= stay_motion_thresh:
                     stay_micro_motion_hits += 1
@@ -113,7 +132,7 @@ class LivingRoomRuleDetector:
             elif is_reliable_ray and max(motion_ratio, shadow_ratio) >= 0.65:
                 contrib = 0.3 * weight * max(motion_ratio, shadow_ratio)
             elif not is_reliable_ray and max(motion_ratio, shadow_ratio) >= 1.0:
-                # Weak deep-fade rays (< -78.5 dBm) can only add a bounded hint; they can never
+                # Weak deep-fade rays (< -77 dBm) can only add a bounded hint; they can never
                 # solo-trigger ENTER, solo-hold STAY, or starve baseline quiet timers.
                 contrib = min(0.3, 0.2 * max(motion_ratio, shadow_ratio))
             else:
@@ -126,22 +145,49 @@ class LivingRoomRuleDetector:
         raw_score = sum(bulb_scores.values())
         score = min(10.0, round(raw_score, 3))
 
+        # Track genuine correlated multi-ray motion (never let 1 single glitchy ray hold STAY
+        # or prevent stale-static baseline healing!)
+        if stay_micro_motion_hits >= 2 or len(motion_bulbs) >= 2:
+            self._consec_micro_motion += 1
+        else:
+            self._consec_micro_motion = 0
+
+        real_motion_now = len(motion_bulbs) >= 2 or self._consec_micro_motion >= 2
+
         # Require 2+ distinct bulbs (not just 2 sniffers hearing 1 bulb) to ENTER occupied
         multi_bulb_corroborated = len(active_distinct_bulbs) >= cfg.min_active_bulbs or (
             standing_active and ceiling_active_count >= 1
         )
 
-        stay_supported = (
-            score >= cfg.exit_score_threshold
-            or stay_shadow_hits >= 1
-            or stay_micro_motion_hits >= 1
-            or l2_delta >= cfg.stay_l2_delta_threshold_db
+        # Determine whether static occupancy has gone stale without any real human motion
+        stale_limit = (
+            cfg.deep_shadow_stale_s
+            if max_neg_shadow_db >= cfg.deep_shadow_delta_db
+            else cfg.static_stale_s
+        )
+        if self._occupied and real_motion_now:
+            self._last_motion_ts = now
+
+        static_age = (now - self._last_motion_ts) if self._last_motion_ts is not None else 0.0
+        self._stale_static = (
+            self._occupied and not real_motion_now and stale_limit > 0 and static_age >= stale_limit
+        )
+
+        stay_supported = real_motion_now or (
+            not self._stale_static
+            and (
+                stay_shadow_hits >= 1
+                or (l2_delta >= cfg.stay_l2_delta_threshold_db and max_neg_shadow_db >= 0.8)
+                or (score >= cfg.exit_score_threshold and max_neg_shadow_db >= 0.8)
+            )
         )
 
         if not self._occupied:
             if multi_bulb_corroborated and score >= cfg.enter_score_threshold:
                 self._occupied = True
                 self._last_above_exit_ts = now
+                self._last_motion_ts = now
+                self._stale_static = False
         else:
             if stay_supported:
                 self._last_above_exit_ts = now
@@ -151,6 +197,8 @@ class LivingRoomRuleDetector:
             ):
                 self._occupied = False
                 self._last_above_exit_ts = None
+                self._last_motion_ts = None
+                self._stale_static = False
 
         is_instant_quiet = not self._occupied and len(active_bulbs) == 0
         if is_instant_quiet:
@@ -231,6 +279,9 @@ class MultiZoneDetector:
     def room_quiet_map(self) -> dict[str, bool]:
         return {z: det.room_quiet_for_baseline for z, det in self._detectors.items()}
 
+    def stale_static_map(self) -> dict[str, bool]:
+        return {z: det.stale_static_for_baseline for z, det in self._detectors.items()}
+
     def reset(self, zone: str | None = None) -> None:
         if zone is not None:
             det = self._detectors.get(zone)
@@ -272,7 +323,32 @@ class MultiZoneDetector:
 
         live_neighbors = [r for r in neighbor_rays if r.packet_rate_hz >= 0.45]
         if live_neighbors:
-            return live_neighbors
+            # For snifferless zones (Hall, or Office before its XIAO is deployed), use only
+            # the primary sniffer (configured default zone) if it hears the room cleanly, or
+            # the single strongest-hearing neighbor sniffer. Mixing sniffers from other occupied
+            # rooms (like Bedroom -> Office while sleeping in Bedroom) causes cross-room leakage.
+            by_sniffer: dict[str, list[RayFeatures]] = {}
+            for r in live_neighbors:
+                by_sniffer.setdefault(r.sniffer_id, []).append(r)
+
+            primary_zone = self.config.zone.strip().lower()
+            primary_sids = [sid for sid, sz in self._sniffer_zones.items() if sz == primary_zone]
+            for psid in primary_sids:
+                if psid in by_sniffer and len(by_sniffer[psid]) >= 1:
+                    return by_sniffer[psid]
+
+            best_sid = max(
+                by_sniffer,
+                key=lambda s: (
+                    len(by_sniffer[s]),
+                    sum(
+                        (r.baseline_ema if r.baseline_ema is not None else -95.0)
+                        for r in by_sniffer[s]
+                    )
+                    / max(1, len(by_sniffer[s])),
+                ),
+            )
+            return by_sniffer[best_sid]
         if neighbor_rays:
             return neighbor_rays
         return local_rays

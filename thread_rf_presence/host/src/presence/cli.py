@@ -532,7 +532,9 @@ async def _run_engine(
                 now = time.time()
                 recorder.maybe_rotate(now)
                 latest_features = extractor.snapshot(
-                    now, room_quiet=multi_detector.room_quiet_map()
+                    now,
+                    room_quiet=multi_detector.room_quiet_map(),
+                    stale_zones=multi_detector.stale_static_map(),
                 )
                 latest_zone_states = multi_detector.evaluate(latest_features, now)
                 primary_state = latest_zone_states.get(cfg.detector.zone) or next(
@@ -581,7 +583,9 @@ async def _run_engine(
             while not stop_event.is_set():
                 now = time.time()
                 latest_features = extractor.snapshot(
-                    now, room_quiet=multi_detector.room_quiet_map()
+                    now,
+                    room_quiet=multi_detector.room_quiet_map(),
+                    stale_zones=multi_detector.stale_static_map(),
                 )
                 latest_zone_states = multi_detector.evaluate(latest_features, now)
                 primary_state = latest_zone_states.get(cfg.detector.zone) or next(
